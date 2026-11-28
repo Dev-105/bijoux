@@ -4,3 +4,4 @@
 window.SHOP_CONFIG = {
   gasUrl: ''
 };
+
