@@ -212,7 +212,7 @@ $('#v-cust').addEventListener('click', e => {
 /* guard sensitive actions on the secondary phone */
 async function guard(what) {
   if (S.role === 'main' || Date.now() - S.lastSync < FRESH_MS) return true;
-  if (navigator.onLine && S.clientId) { try { toast('جاري المزامنة قبل ' + what + '…'); await sync(true); if (Date.now() - S.lastSync < 60e3) return true; } catch { } }
+  if (navigator.onLine && Drive.valid()) { try { toast('جاري المزامنة قبل ' + what + '…'); await sync(false); if (Date.now() - S.lastSync < 60e3) return true; } catch { } }
   info('عملية محمية', `<b>${esc(what)}</b> غير مسموح على الهاتف الثانوي إلا بعد مزامنة حديثة مع Drive (أقل من 15 دقيقة)، حتى لا نعتمد على إيصال قديم.<br><br>اتصل بالإنترنت ثم اضغط زر المزامنة أعلى الشاشة، أو قم بالعملية من الهاتف الرئيسي.`);
   return false;
 }
@@ -548,15 +548,12 @@ const Drive = {
     if (this.valid()) return true;
     if (!S.clientId) throw new Error('noclient');
     if (!interactive) return false;
-    await this.loadGIS();
-    return new Promise((res, rej) => {
-      const cl = google.accounts.oauth2.initTokenClient({
-        client_id: S.clientId, scope: SCOPE,
-        callback: r => { if (r.error) return rej(new Error(r.error)); this.tok = r.access_token; this.exp = Date.now() + (r.expires_in || 3600) * 1000; meta.set('gtok', { t: this.tok, e: this.exp }); S.gConnected = true; meta.set('gConnected', true); res(true); },
-        error_callback: e => rej(new Error(e?.type || 'popup'))
-      });
-      cl.requestAccessToken({ prompt: S.gConnected ? '' : 'consent' });
-    });
+    // full-page redirect: popups do not return to an installed app on Android
+    const state = uid(); await meta.set('oauthState', state);
+    const p = new URLSearchParams({ client_id: S.clientId, redirect_uri: baseURL(), response_type: 'token', scope: SCOPE, include_granted_scopes: 'true', state });
+    if (!S.gConnected) p.set('prompt', 'consent');
+    location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + p);
+    return new Promise(() => { });
   },
   async api(url, opt = {}) {
     const r = await fetch(url, { ...opt, headers: { ...(opt.headers || {}), Authorization: 'Bearer ' + this.tok } });
@@ -601,7 +598,7 @@ function sync(interactive) {
     if (!S.clientId) return setSync('off');
     if (!navigator.onLine) return setSync('offline');
     try { if (!await Drive.auth(interactive)) return setSync('need-auth'); }
-    catch (e) { setSync(e.message === 'popup_closed' ? 'need-auth' : 'err', authMsg(e)); throw e; }
+    catch (e) { setSync('err', authMsg(e)); throw e; }
     setSync('busy');
     try {
       const folder = await Drive.folder();
@@ -738,6 +735,15 @@ function renderLanding() {
 async function boot() {
   S.key = await meta.get('key'); const kid = await meta.get('kid');
   const hashCode = location.hash.startsWith('#c=') ? location.hash : '';
+  let authMsgAfter = '';
+  if (/[#&](access_token|error)=/.test(location.hash) && !hashCode) {
+    const h = new URLSearchParams(location.hash.slice(1)), st = await meta.get('oauthState');
+    await meta.del('oauthState');
+    if (h.get('access_token') && st && h.get('state') === st) {
+      await meta.set('gtok', { t: h.get('access_token'), e: Date.now() + (+h.get('expires_in') || 3600) * 1000 }); await meta.set('gConnected', true);
+    } else authMsgAfter = h.get('error') === 'access_denied' ? 'تم رفض الإذن من Google' : 'تعذر الاتصال بـ Google: ' + (h.get('error') || 'state');
+    history.replaceState(null, '', baseURL());
+  }
   if (!S.key || !kid) { if (hashCode) { renderLanding(); show('landing'); } else { renderSetup(); show('setup'); } return; }
   S.kid = kid; S.kidHex = hex(kid);
   S.role = await meta.get('role') || 'main'; S.clientId = await meta.get('clientId') || ''; S.lastSync = await meta.get('lastSync') || 0;
@@ -748,7 +754,8 @@ async function boot() {
   renderList(); show('list');
   setSync(S.clientId ? (Drive.valid() ? 'ok' : 'need-auth') : 'off');
   if (hashCode) handleCode(hashCode);
-  if (Drive.valid()) sync(false).catch(() => { });
+  if (authMsgAfter) toast(authMsgAfter, 4000);
+  if (Drive.valid()) sync(false).then(() => { if (S.syncState === 'ok') toast('تم الاتصال بـ Google Drive والمزامنة ✓'); }).catch(() => { });
 }
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
 window.__app = { S, enc, dec, merge, compare, calc, receiptPDF, handleCode, norm, pack };

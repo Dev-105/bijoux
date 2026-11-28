@@ -20,7 +20,7 @@
 5. في **Data access ← Add or remove scopes** فعّل `.../auth/drive.file`، ثم Save.
 6. في **Clients ← Create client** اختر **Web application**:
    - في **Authorized JavaScript origins** ضع: `https://اسمك.github.io` (بدون `/bijouterie` وبدون `/` في الآخر).
-   - اترك Redirect URIs فارغة.
+   - في **Authorized redirect URIs** ضع رابط التطبيق كاملاً: `https://اسمك.github.io/bijouterie/` (مع `/` في الآخر).
 7. انسخ الـ **Client ID** (ينتهي بـ `.apps.googleusercontent.com`). لا تحتاج Client Secret، فلا تشاركه مع أحد.
 
 قد يستغرق تفعيل الإعدادات من 5 دقائق إلى بضع ساعات.
