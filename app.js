@@ -1,0 +1,756 @@
+/* مجوهرات عبد الحنين — دفتر الدفعات */
+'use strict';
+{
+const SHOP = {
+  ar: 'مجوهرات عبد الحنين', fr1: 'Bijouterie', fr2: 'ABD ELHANINE',
+  services: 'بيع وشراء الذهب والفضة وإصلاح جميع المجوهرات',
+  servicesFr: 'Vente et Achat d’Or et d’Argent – Réparation de tous bijoux',
+  addrAr: 'زنقة ابن كثير، رقم 7، سيدي موسى – سلا',
+  addrFr: 'Rue Ibn Kathir, N° 7, Sidi Moussa – Salé',
+  phone: '06 10 48 83 92',
+  footer: 'نرجو التأكد من اختياركم قبل إتمام الشراء، فالقطع المباعة لا تُسترجع ولا تُستبدل.'
+};
+const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const API = 'https://www.googleapis.com/drive/v3', UP = 'https://www.googleapis.com/upload/drive/v3';
+const FOLDER = 'Bijouterie Abd Elhanine', DATA = 'bijouterie-data.json', KEEP_BACKUPS = 30;
+const FRESH_MS = 15 * 60e3;
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const te = new TextEncoder(), td = new TextDecoder();
+const b64u = b => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const unb64u = s => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; const r = atob(s), b = new Uint8Array(r.length); for (let i = 0; i < r.length; i++) b[i] = r.charCodeAt(i); return b; };
+const uid = () => b64u(crypto.getRandomValues(new Uint8Array(9)));
+const money = n => { const v = Math.round((+n || 0) * 100) / 100, [i, d] = Math.abs(v).toFixed(2).split('.'); return (v < 0 ? '-' : '') + i.replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0') + (d !== '00' ? ',' + d : ''); };
+const dh = n => '\u2066' + money(n) + '\u2069 درهم';
+const pad = n => String(n).padStart(2, '0');
+const fdate = t => { const d = new Date(t); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`; };
+const ftime = t => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const num = v => { const n = parseFloat(String(v).replace(/\s/g, '').replace(',', '.')); return isFinite(n) ? n : NaN; };
+
+/* ---------- state ---------- */
+const S = { cs: new Map(), key: null, kid: null, kidHex: '', role: 'main', clientId: '', lastSync: 0, gFolder: '', gConnected: false, filter: 'open', device: '', syncState: 'off', syncErr: '' };
+
+/* ---------- IndexedDB ---------- */
+let dbp;
+const db = () => dbp ??= new Promise((res, rej) => {
+  const r = indexedDB.open('bijouterie', 1);
+  r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('customers', { keyPath: 'id' }); d.createObjectStore('meta'); };
+  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+});
+const tx = async (name, mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(name, mode), s = t.objectStore(name); let out; const r = fn(s); if (r && 'onsuccess' in r) r.onsuccess = () => out = r.result; t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); }); };
+const meta = { get: k => tx('meta', 'readonly', s => s.get(k)), set: (k, v) => tx('meta', 'readwrite', s => s.put(v, k)), del: k => tx('meta', 'readwrite', s => s.delete(k)) };
+const store = { all: () => tx('customers', 'readonly', s => s.getAll()), putMany: cs => tx('customers', 'readwrite', s => { cs.forEach(c => s.put(c)); }), clear: () => tx('customers', 'readwrite', s => s.clear()) };
+
+/* ---------- crypto ---------- */
+async function deriveKey(pw) {
+  const base = await crypto.subtle.importKey('raw', te.encode(pw.normalize('NFC')), 'PBKDF2', false, ['deriveKey', 'deriveBits']);
+  const p = s => ({ name: 'PBKDF2', salt: te.encode('bijouterie-abd-elhanine/v1/' + s), iterations: 310000, hash: 'SHA-256' });
+  const key = await crypto.subtle.deriveKey(p('key'), base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  const kid = new Uint8Array(await crypto.subtle.deriveBits(p('fingerprint'), base, 16));
+  return { key, kid };
+}
+const hex = b => [...b].map(x => x.toString(16).padStart(2, '0')).join('').toUpperCase();
+async function zip(bytes, dir) { const s = new Blob([bytes]).stream().pipeThrough(dir ? new CompressionStream('deflate-raw') : new DecompressionStream('deflate-raw')); return new Uint8Array(await new Response(s).arrayBuffer()); }
+async function enc(obj) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const head = new Uint8Array([1, S.kid[0], S.kid[1]]);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: head }, S.key, await zip(te.encode(JSON.stringify(obj)), true)));
+  const out = new Uint8Array(15 + ct.length); out.set(head); out.set(iv, 3); out.set(ct, 15);
+  return b64u(out);
+}
+async function dec(str) {
+  let b; try { b = unb64u(str); } catch { throw new Error('tamper'); }
+  if (b.length < 32 || b[0] !== 1) throw new Error('tamper');
+  if (b[1] !== S.kid[0] || b[2] !== S.kid[1]) throw new Error('kid');
+  let pt; try { pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(3, 15), additionalData: b.subarray(0, 3) }, S.key, b.subarray(15)); } catch { throw new Error('tamper'); }
+  return JSON.parse(td.decode(await zip(new Uint8Array(pt), false)));
+}
+
+/* ---------- records ---------- */
+// c = {id, f:{name,phone,desc,total}, fat, s:'open'|'closed', sat, del, dat, c:created, u:updated, p:[{id,at,a,t:'in'|'out',n,v,va,vr}]}
+const norm = c => ({ id: c.id, f: { name: '', phone: '', desc: '', total: 0, ...(c.f || {}) }, fat: c.fat || 0, s: c.s || 'open', sat: c.sat || 0, del: c.del || 0, dat: c.dat || 0, c: c.c || Date.now(), u: c.u || 0, p: (c.p || []).map(p => ({ id: p.id, at: p.at, a: +p.a || 0, t: p.t || 'in', n: p.n || '', v: p.v || 0, va: p.va || 0, vr: p.vr || '' })).sort((x, y) => x.at - y.at) });
+const pack = c => JSON.parse(JSON.stringify(c, (k, v) => (v === '' || (v === 0 && ['v', 'va', 'del', 'dat'].includes(k))) ? undefined : v));
+function merge(a, b) {
+  if (!a) return norm(b); if (!b) return a;
+  const r = norm(a);
+  if (b.fat > r.fat) { r.f = { ...b.f }; r.fat = b.fat; }
+  if (b.sat > r.sat) { r.s = b.s; r.sat = b.sat; }
+  if (b.del && !r.del) { r.del = 1; r.dat = b.dat; }
+  const m = new Map(r.p.map(x => [x.id, x]));
+  for (const x of b.p) { const y = m.get(x.id); if (!y) m.set(x.id, { ...x }); else if (x.v && !y.v) { y.v = 1; y.va = x.va; y.vr = x.vr; } }
+  r.p = [...m.values()].sort((x, y) => x.at - y.at);
+  r.c = Math.min(r.c, b.c); r.u = Math.max(r.u, b.u);
+  return r;
+}
+function hasExtra(x, y) {
+  if (x.fat > y.fat || x.sat > y.sat || (x.del && !y.del)) return true;
+  const ym = new Map(y.p.map(p => [p.id, p]));
+  return x.p.some(p => { const q = ym.get(p.id); return !q || (p.v && !q.v); });
+}
+// how does the scanned code compare with what this phone knows
+function compare(local, other) { const l = hasExtra(local, other), o = hasExtra(other, local); return l && o ? 'diverged' : l ? 'older' : o ? 'newer' : 'same'; }
+function calc(c) {
+  let rem = +c.f.total || 0, paid = 0, i = 0; const rows = [];
+  for (const p of c.p) { if (!p.v) { if (p.t === 'out') { paid -= p.a; rem += p.a; } else { paid += p.a; rem -= p.a; } } rows.push({ p, rem, n: ++i }); }
+  const active = c.p.filter(p => !p.v);
+  return { paid, rem, rows, count: c.p.length, last: active.length ? active[active.length - 1].at : c.c };
+}
+
+async function save(c, quiet) {
+  if (!quiet) c.u = Date.now();
+  S.cs.set(c.id, c); await store.putMany([c]);
+  if (!quiet) { await meta.set('dirty', true); scheduleSync(); }
+}
+
+/* ---------- UI helpers ---------- */
+function toast(msg, ms = 2600) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), ms); }
+function sheet(html, onMount) {
+  const sc = document.createElement('div'); sc.className = 'scrim';
+  sc.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
+  const close = () => { sc.remove(); document.removeEventListener('keydown', key); };
+  const key = e => { if (e.key === 'Escape') close(); };
+  sc.addEventListener('click', e => { if (e.target === sc) close(); });
+  document.addEventListener('keydown', key);
+  document.body.appendChild(sc);
+  onMount && onMount(sc.firstElementChild, close);
+  const f = sc.querySelector('input,textarea'); f && setTimeout(() => f.focus(), 60);
+  return close;
+}
+const ask = (title, msg, ok = 'تأكيد', danger) => new Promise(res => {
+  let done = false;
+  const close = sheet(`<h3>${esc(title)}</h3><p>${msg}</p><div class="row"><button class="btn ${danger ? 'red' : 'dark'}" data-ok>${esc(ok)}</button><button class="btn" data-no>إلغاء</button></div>`, (el, cl) => {
+    el.querySelector('[data-ok]').onclick = () => { done = true; cl(); res(true); };
+    el.querySelector('[data-no]').onclick = () => { cl(); res(false); };
+  });
+  const obs = new MutationObserver(() => { if (!done && !document.querySelector('.scrim')) { obs.disconnect(); res(false); } });
+  obs.observe(document.body, { childList: true });
+});
+const info = (title, msg) => sheet(`<h3>${esc(title)}</h3><p>${msg}</p><div class="row"><button class="btn dark" data-ok>حسناً</button></div>`, (el, cl) => el.querySelector('[data-ok]').onclick = cl);
+
+let current = 'list';
+function show(v) {
+  current = v;
+  document.querySelectorAll('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + v));
+  $('#dock').style.display = v === 'list' ? '' : 'none';
+  $('#topbar').style.display = v === 'landing' ? 'none' : '';
+  if (v !== 'scan') stopScan();
+  window.scrollTo(0, 0);
+}
+window.addEventListener('popstate', () => { if (document.querySelector('.scrim')) { document.querySelector('.scrim').remove(); return; } if (current !== 'list' && current !== 'setup' && current !== 'landing') { renderList(); show('list'); } });
+const go = v => { history.pushState({ v }, ''); show(v); };
+const back = () => history.length > 1 ? history.back() : (renderList(), show('list'));
+
+/* ---------- list ---------- */
+function renderList() {
+  const q = $('#q').value.trim().toLowerCase().replace(/\s/g, '');
+  const all = [...S.cs.values()].filter(c => !c.del);
+  let open = 0, rem = 0;
+  const items = all.map(c => ({ c, k: calc(c) })).map(x => { if (x.c.s === 'open') { open++; rem += Math.max(0, x.k.rem); } return x; })
+    .filter(({ c }) => S.filter === 'all' || c.s === S.filter)
+    .filter(({ c }) => !q || c.f.name.toLowerCase().replace(/\s/g, '').includes(q) || c.f.phone.replace(/\D/g, '').includes(q.replace(/\D/g, '') || '§'))
+    .sort((a, b) => b.c.u - a.c.u);
+  $('#stOpen').textContent = open; $('#stRem').textContent = dh(rem);
+  $('#list').innerHTML = items.length ? items.map(({ c, k }) => {
+    const pct = c.f.total > 0 ? Math.min(100, Math.max(0, k.paid / c.f.total * 100)) : 0;
+    return `<button class="card cust" data-id="${esc(c.id)}"><span class="nm">${esc(c.f.name)}${c.s === 'closed' ? '<span class="tag">مكتمل</span>' : ''}</span><span class="rm">${k.rem > 0 ? dh(k.rem) : '✓ خالص'}</span><span class="ph">${esc(c.f.phone)}</span><span class="lt">آخر عملية ${fdate(k.last)}</span><span class="bar"><i style="width:${pct.toFixed(1)}%"></i></span></button>`;
+  }).join('') : `<div class="empty">${all.length ? 'لا توجد نتائج' : 'لا يوجد زبائن بعد.<br>اضغط «زبون جديد» لتسجيل أول ملف.'}</div>`;
+}
+$('#list').addEventListener('click', e => { const b = e.target.closest('.cust'); b && openCust(b.dataset.id); });
+$('#q').addEventListener('input', renderList);
+$('#filters').addEventListener('click', e => { const b = e.target.closest('.chip'); if (!b) return; S.filter = b.dataset.f; document.querySelectorAll('#filters .chip').forEach(x => x.classList.toggle('on', x === b)); renderList(); });
+
+/* ---------- customer view ---------- */
+const headHTML = () => `<div class="rh gold"><div class="ar">${SHOP.ar}</div><div class="fr">${SHOP.fr1} ${SHOP.fr2}</div><div class="sv">${SHOP.services}</div><div class="ad">${SHOP.addrAr} · <span dir="ltr">${SHOP.phone}</span></div></div>`;
+function scanBanner(sc) {
+  if (!sc) return '';
+  const fresh = S.role === 'main' || Date.now() - S.lastSync < FRESH_MS;
+  const stale = fresh ? '' : `<small>آخر مزامنة لهذا الهاتف: ${S.lastSync ? fdate(S.lastSync) + ' ' + ftime(S.lastSync) : 'لم تتم أبداً'} — قد توجد عمليات أحدث في الهاتف الرئيسي.</small>`;
+  const m = {
+    same: ['ok', '✓ الإيصال صحيح ومطابق لآخر وضعية'],
+    older: ['bad', `⚠ إيصال قديم! يحتوي على ${sc.qrCount} عملية، والملف وصل إلى ${sc.localCount}.<small>لا تعتمد على هذا الإيصال. المعلومات المعروضة أسفله هي الصحيحة.</small>`],
+    newer: ['info', 'تم تحديث الملف من الإيصال (كانت نسخة هذا الهاتف أقدم)'],
+    diverged: ['warn', 'تم دمج عمليات الإيصال مع عمليات هذا الهاتف'],
+    imported: ['info', 'زبون جديد على هذا الهاتف — تم استيراده من الإيصال']
+  }[sc.state];
+  return `<div class="banner ${m[0]}">${m[1]}${sc.state === 'older' ? '' : stale}</div>`;
+}
+let curId = null, curScan = null;
+function openCust(id, scan) { curId = id; curScan = scan || null; renderCust(); if (current !== 'cust') go('cust'); }
+function renderCust() {
+  const c = S.cs.get(curId); if (!c) return;
+  const k = calc(c);
+  const rows = k.rows.map(({ p, rem, n }) => `<tr class="${p.v ? 'v' : ''} ${p.t === 'out' ? 'o' : ''}" data-p="${esc(p.id)}"><td class="n">${n}</td><td class="d">${fdate(p.at)}<br>${ftime(p.at)}</td><td class="a">${p.t === 'out' ? '− ' : ''}${money(p.a)}${p.t === 'out' ? '<span class="note">إرجاع</span>' : ''}${p.v ? '<span class="note">ملغاة</span>' : p.n ? `<span class="note">${esc(p.n)}</span>` : ''}</td><td class="r">${p.v ? '—' : money(rem)}</td></tr>`).join('');
+  $('#v-cust').innerHTML = `${c.del ? '<div class="banner bad">هذا الملف محذوف</div>' : ''}${scanBanner(curScan)}
+  <div class="rcpt">${headHTML()}<div class="rb">
+    <div class="fields"><div class="fld"><span>الزبون</span><b>${esc(c.f.name)}${c.s === 'closed' ? '<span class="closed-stamp">مكتمل</span>' : ''}</b></div><div class="fld"><span>الهاتف</span><b class="ltr">${esc(c.f.phone)}</b></div>${c.f.desc ? `<div class="fld full"><span>الوصف</span><b style="font-weight:500;white-space:pre-wrap">${esc(c.f.desc)}</b></div>` : ''}</div>
+    <div class="amt gold"><span>المبلغ المطلوب</span><b>${dh(c.f.total)}</b></div>
+    <table class="pay"><thead class="gold"><tr><th>رقم</th><th>التاريخ</th><th>المدفوع</th><th>الباقي</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted" style="padding:16px">لا توجد دفعات بعد</td></tr>'}</tbody></table>
+    <div class="sum"><div><span>مجموع المدفوع</span><b>${dh(k.paid)}</b></div><div class="rem ${k.rem <= 0 ? 'done' : ''}"><span>${k.rem < 0 ? 'زائد للزبون' : 'الباقي'}</span><b>${k.rem <= 0 && k.rem > -0.005 ? '✓ خالص' : dh(Math.abs(k.rem))}</b></div></div>
+  </div></div>
+  ${c.del ? '' : `<div class="acts">
+    <button class="btn pri gold" data-a="pay" style="grid-column:1/-1">+ تسجيل دفعة</button>
+    <button class="btn" data-a="send">إرسال الإيصال</button>
+    <button class="btn" data-a="qr">عرض الرمز</button>
+    <button class="btn" data-a="more" style="grid-column:1/-1">خيارات أخرى</button>
+  </div>`}
+  <div class="row"><button class="btn wide" data-a="back">رجوع للقائمة</button></div>
+  <p class="muted" style="text-align:center">اضغط على أي دفعة لإلغائها · أُنشئ الملف ${fdate(c.c)}</p>`;
+}
+$('#v-cust').addEventListener('click', e => {
+  const a = e.target.closest('[data-a]')?.dataset.a; const tr = e.target.closest('tr[data-p]');
+  const c = S.cs.get(curId); if (!c) return;
+  if (a === 'pay') payDialog(c, 'in');
+  else if (a === 'send') sendDialog(c);
+  else if (a === 'qr') qrDialog(c);
+  else if (a === 'more') moreDialog(c);
+  else if (a === 'back') back();
+  else if (tr && !c.del) voidDialog(c, tr.dataset.p);
+});
+
+/* guard sensitive actions on the secondary phone */
+async function guard(what) {
+  if (S.role === 'main' || Date.now() - S.lastSync < FRESH_MS) return true;
+  if (navigator.onLine && S.clientId) { try { toast('جاري المزامنة قبل ' + what + '…'); await sync(true); if (Date.now() - S.lastSync < 60e3) return true; } catch { } }
+  info('عملية محمية', `<b>${esc(what)}</b> غير مسموح على الهاتف الثانوي إلا بعد مزامنة حديثة مع Drive (أقل من 15 دقيقة)، حتى لا نعتمد على إيصال قديم.<br><br>اتصل بالإنترنت ثم اضغط زر المزامنة أعلى الشاشة، أو قم بالعملية من الهاتف الرئيسي.`);
+  return false;
+}
+
+function payDialog(c, type) {
+  const out = type === 'out';
+  sheet(`<h3>${out ? 'إرجاع مبلغ للزبون' : 'تسجيل دفعة جديدة'}</h3><p class="muted">${esc(c.f.name)} · الباقي حالياً ${dh(calc(c).rem)}</p>
+  <label for="pa">المبلغ (درهم)</label><input id="pa" inputmode="decimal" autocomplete="off" placeholder="0">
+  <label for="pn">ملاحظة (اختياري)</label><input id="pn" maxlength="60" placeholder="${out ? 'سبب الإرجاع' : 'نقداً، تحويل…'}">
+  <p class="muted">التاريخ والوقت: ${fdate(Date.now())} ${ftime(Date.now())}</p>
+  <div class="row"><button class="btn ${out ? 'red' : 'pri gold'}" data-ok>حفظ</button><button class="btn" data-no>إلغاء</button></div>`, (el, close) => {
+    el.querySelector('[data-no]').onclick = close;
+    el.querySelector('[data-ok]').onclick = async () => {
+      const a = num(el.querySelector('#pa').value);
+      if (!(a > 0)) { el.querySelector('#pa').focus(); return toast('أدخل مبلغاً صحيحاً'); }
+      close();
+      c.p.push({ id: uid(), at: Date.now(), a, t: type, n: el.querySelector('#pn').value.trim(), v: 0, va: 0, vr: '' });
+      if (c.s === 'closed' && !out) { c.s = 'open'; c.sat = Date.now(); }
+      await save(c); curScan = null; renderCust();
+      sendDialog(c, out ? 'تم تسجيل الإرجاع.' : 'تم تسجيل الدفعة ✓');
+    };
+  });
+}
+async function voidDialog(c, pid) {
+  const p = c.p.find(x => x.id === pid); if (!p || p.v) return;
+  if (!await guard('إلغاء دفعة')) return;
+  sheet(`<h3>إلغاء دفعة</h3><p>دفعة ${dh(p.a)} بتاريخ ${fdate(p.at)} ${ftime(p.at)}</p><p class="muted">لا تُحذف الدفعة، بل تبقى مشطوبة في السجل لحمايتك عند أي خلاف.</p><label for="vr">سبب الإلغاء</label><input id="vr" maxlength="60" placeholder="خطأ في الإدخال…"><div class="row"><button class="btn red" data-ok>إلغاء الدفعة</button><button class="btn" data-no>رجوع</button></div>`, (el, close) => {
+    el.querySelector('[data-no]').onclick = close;
+    el.querySelector('[data-ok]').onclick = async () => { p.v = 1; p.va = Date.now(); p.vr = el.querySelector('#vr').value.trim(); close(); await save(c); renderCust(); sendDialog(c, 'تم إلغاء الدفعة.'); };
+  });
+}
+function moreDialog(c) {
+  sheet(`<h3>${esc(c.f.name)}</h3><div class="stack">
+    <button class="btn" data-m="edit">تعديل المعلومات</button>
+    <button class="btn" data-m="out">إرجاع مبلغ للزبون</button>
+    <button class="btn" data-m="wa">فتح محادثة واتساب</button>
+    <button class="btn" data-m="close">${c.s === 'closed' ? 'إعادة فتح الملف' : 'إغلاق الملف (تم التسليم)'}</button>
+    <button class="btn red" data-m="del">حذف الملف</button>
+    <button class="btn" data-m="x">رجوع</button></div>`, (el, close) => el.addEventListener('click', async e => {
+    const m = e.target.closest('[data-m]')?.dataset.m; if (!m) return; close();
+    if (m === 'edit') editDialog(c);
+    else if (m === 'out') { if (await guard('إرجاع المال')) payDialog(c, 'out'); }
+    else if (m === 'wa') openWA(c);
+    else if (m === 'close') {
+      if (!await guard(c.s === 'closed' ? 'إعادة فتح الملف' : 'إغلاق الملف')) return;
+      const k = calc(c);
+      if (c.s === 'open' && k.rem > 0 && !await ask('إغلاق الملف', `ما زال الباقي <b>${dh(k.rem)}</b>. هل تريد الإغلاق رغم ذلك؟`, 'إغلاق')) return;
+      c.s = c.s === 'closed' ? 'open' : 'closed'; c.sat = Date.now(); await save(c); renderCust(); toast(c.s === 'closed' ? 'تم إغلاق الملف' : 'تم فتح الملف');
+    } else if (m === 'del') {
+      if (!await guard('حذف الملف')) return;
+      if (!await ask('حذف الملف', `سيُحذف ملف <b>${esc(c.f.name)}</b> من الهاتفين بعد المزامنة. يبقى موجوداً في النسخ الاحتياطية اليومية على Drive.`, 'حذف', true)) return;
+      c.del = 1; c.dat = Date.now(); await save(c); toast('تم الحذف'); back();
+    }
+  }));
+}
+function custForm(c) {
+  const f = c?.f || {};
+  return `<label for="fn">اسم الزبون *</label><input id="fn" value="${esc(f.name)}" autocomplete="off" maxlength="60">
+  <label for="fp">رقم الهاتف *</label><input id="fp" value="${esc(f.phone)}" inputmode="tel" dir="ltr" style="text-align:right" placeholder="06 00 00 00 00" maxlength="20">
+  <label for="fd">الوصف (القطعة، الوزن، العيار…)</label><textarea id="fd" rows="3" maxlength="300">${esc(f.desc)}</textarea>
+  <label for="ft">المبلغ المطلوب (درهم) *</label><input id="ft" value="${f.total ? f.total : ''}" inputmode="decimal" placeholder="0">`;
+}
+function readForm(el) {
+  const v = { name: el.querySelector('#fn').value.trim(), phone: el.querySelector('#fp').value.trim(), desc: el.querySelector('#fd').value.trim(), total: num(el.querySelector('#ft').value) };
+  if (!v.name) return toast('أدخل اسم الزبون'), null;
+  if (v.phone.replace(/\D/g, '').length < 9) return toast('أدخل رقم هاتف صحيحاً'), null;
+  if (!(v.total > 0)) return toast('أدخل المبلغ المطلوب'), null;
+  return v;
+}
+function editDialog(c) {
+  sheet(`<h3>تعديل المعلومات</h3>${custForm(c)}<div class="row"><button class="btn dark" data-ok>حفظ</button><button class="btn" data-no>إلغاء</button></div>`, (el, close) => {
+    el.querySelector('[data-no]').onclick = close;
+    el.querySelector('[data-ok]').onclick = async () => {
+      const v = readForm(el); if (!v) return;
+      if (v.total !== c.f.total && !await guard('تغيير المبلغ المطلوب')) return;
+      close(); c.f = v; c.fat = Date.now(); await save(c); renderCust(); toast('تم الحفظ');
+    };
+  });
+}
+function renderNew() {
+  $('#v-new').innerHTML = `<h2>زبون جديد</h2><div class="card">${custForm()}
+  <label for="f1">الدفعة الأولى (اختياري)</label><input id="f1" inputmode="decimal" placeholder="0">
+  <div class="row"><button class="btn pri gold" data-ok>حفظ وإنشاء الإيصال</button><button class="btn" data-no>إلغاء</button></div></div>`;
+  const el = $('#v-new');
+  el.querySelector('[data-no]').onclick = back;
+  el.querySelector('[data-ok]').onclick = async () => {
+    const v = readForm(el); if (!v) return;
+    const dup = [...S.cs.values()].find(x => !x.del && x.s === 'open' && x.f.phone.replace(/\D/g, '') === v.phone.replace(/\D/g, ''));
+    if (dup && !await ask('رقم موجود', `يوجد ملف مفتوح بنفس الرقم باسم <b>${esc(dup.f.name)}</b>. هل تريد إنشاء ملف جديد آخر؟`, 'إنشاء')) return;
+    const now = Date.now(), first = num(el.querySelector('#f1').value);
+    const c = norm({ id: uid(), f: v, fat: now, s: 'open', sat: now, c: now, p: first > 0 ? [{ id: uid(), at: now, a: first, t: 'in' }] : [] });
+    await save(c);
+    history.replaceState({ v: 'cust' }, ''); curId = c.id; curScan = null; renderCust(); show('cust');
+    sendDialog(c, 'تم إنشاء الملف ✓');
+  };
+  go('new');
+}
+
+/* ---------- QR ---------- */
+function baseURL() { const u = new URL(location.href); u.hash = ''; u.search = ''; u.pathname = u.pathname.replace(/index\.html$/, ''); return u.href; }
+async function codeURL(c) { return baseURL() + '#c=' + await enc(pack(c)); }
+function qrCanvas(text, px) {
+  const q = new window.QRCodeLib(-1, window.QRErrorCorrectLevel.M); q.addData(text); q.make();
+  const n = q.getModuleCount(), quiet = 4, s = Math.max(2, Math.floor(px / (n + quiet * 2)));
+  const cv = document.createElement('canvas'); cv.width = cv.height = s * (n + quiet * 2);
+  const x = cv.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, cv.width, cv.height); x.fillStyle = '#000';
+  for (let r = 0; r < n; r++) for (let k = 0; k < n; k++) if (q.isDark(r, k)) x.fillRect((k + quiet) * s, (r + quiet) * s, s, s);
+  return cv;
+}
+async function qrDialog(c) {
+  const cv = qrCanvas(await codeURL(c), 600);
+  sheet(`<h3>رمز ${esc(c.f.name)}</h3><p class="muted">آخر نسخة: ${calc(c).count} عملية</p><div class="qrshow" id="qrs"></div><div class="row"><button class="btn dark" data-ok>إغلاق</button></div>`, (el, close) => { el.querySelector('#qrs').appendChild(cv); el.querySelector('[data-ok]').onclick = close; });
+}
+
+/* ---------- PDF ---------- */
+const FONT_AR = 'Tajawal, "Noto Naskh Arabic", "Noto Sans Arabic", sans-serif';
+const FONT_RQ = '"Aref Ruqaa", "Noto Naskh Arabic", serif';
+const FONT_FR = '"Cormorant Garamond", Georgia, serif';
+async function fontsReady() { try { await Promise.all(['700 40px "Aref Ruqaa"', '400 30px Tajawal', '700 30px Tajawal', '800 30px Tajawal', '700 30px "Cormorant Garamond"', 'italic 600 30px "Cormorant Garamond"'].map(f => document.fonts.load(f, 'عبد Ab'))); } catch { } }
+function goldGrad(x, x0, y0, x1, y1) { const g = x.createLinearGradient(x0, y0, x1, y1); g.addColorStop(0, '#fbefc0'); g.addColorStop(.35, '#e6c873'); g.addColorStop(.55, '#f6e3a3'); g.addColorStop(1, '#c99a3c'); return g; }
+function rr(x, X, Y, W, H, r) { x.beginPath(); x.roundRect(X, Y, W, H, r); }
+function txt(x, s, X, Y, font, color = '#2a1f0e', align = 'center', maxW) {
+  x.font = font; x.fillStyle = color; x.textAlign = align; x.direction = /[؀-ۿ]/.test(s) ? 'rtl' : 'ltr';
+  if (maxW) { let t = s; while (x.measureText(t).width > maxW && t.length > 1) t = t.slice(0, -1); if (t !== s) t = t.slice(0, -1) + '…'; s = t; }
+  x.fillText(s, X, Y);
+}
+function fit(x, s, X, Y, size, fam, color, align, maxW, weight = 700) { let z = size; x.font = `${weight} ${z}px ${fam}`; while (x.measureText(s).width > maxW && z > 12) { z -= 2; x.font = `${weight} ${z}px ${fam}`; } txt(x, s, X, Y, `${weight} ${z}px ${fam}`, color, align); }
+function wrap(x, s, maxW, font) { x.font = font; const out = []; for (const para of String(s).split('\n')) { let line = ''; for (const w of para.split(/\s+/)) { const t = line ? line + ' ' + w : w; if (x.measureText(t).width > maxW && line) { out.push(line); line = w; } else line = t; } out.push(line); } return out; }
+function corner(x, cx, cy, sx, sy) { x.save(); x.translate(cx, cy); x.scale(sx, sy); x.strokeStyle = '#5a3e0a'; x.lineWidth = 3; x.beginPath(); x.moveTo(0, 90); x.lineTo(0, 0); x.lineTo(90, 0); x.stroke(); x.beginPath(); x.moveTo(14, 60); x.quadraticCurveTo(14, 14, 60, 14); x.stroke(); x.beginPath(); x.arc(30, 30, 8, 0, 7); x.stroke(); x.restore(); }
+function drawHeader(x, W, h) {
+  x.fillStyle = goldGrad(x, 0, 0, W, h); x.fillRect(0, 0, W, h);
+  x.strokeStyle = '#5a3e0a'; x.lineWidth = 4; x.strokeRect(22, 22, W - 44, h - 44);
+  corner(x, 34, 34, 1, 1); corner(x, W - 34, 34, -1, 1); corner(x, 34, h - 34, 1, -1); corner(x, W - 34, h - 34, -1, -1);
+}
+function page1(c, k, issuedAt) {
+  const W = 1240, H = 1754, cv = document.createElement('canvas'); cv.width = W; cv.height = H; const x = cv.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+  const HH = 420; drawHeader(x, W, HH);
+  fit(x, SHOP.ar, 900, 175, 92, FONT_RQ, '#1d1203', 'center', 540);
+  x.fillStyle = '#5a3e0a'; x.fillRect(612, 80, 3, 120);
+  fit(x, SHOP.fr1, 330, 118, 62, FONT_FR, '#1d1203', 'center', 500); fit(x, SHOP.fr2, 330, 186, 62, FONT_FR, '#1d1203', 'center', 500);
+  fit(x, SHOP.services, W / 2, 255, 36, FONT_AR, '#1d1203', 'center', 1080, 800);
+  fit(x, SHOP.servicesFr, W / 2, 300, 30, FONT_FR, '#2a1a04', 'center', 1080);
+  fit(x, SHOP.addrAr, 900, 350, 24, FONT_AR, '#2a1a04', 'center', 520); fit(x, SHOP.addrFr, 330, 350, 24, FONT_FR, '#2a1a04', 'center', 520);
+  rr(x, W / 2 - 190, 360, 380, 50, 25); x.fillStyle = '#fff8'; x.fill(); x.strokeStyle = '#5a3e0a'; x.lineWidth = 2.5; x.stroke();
+  txt(x, '☎ ' + SHOP.phone, W / 2, 397, `800 34px ${FONT_AR}`, '#1d1203');
+  // meta
+  txt(x, `إيصال رقم ${k.count}`, W - 70, 470, `800 28px ${FONT_AR}`, '#8a6418', 'right');
+  txt(x, `تاريخ الإصدار: ${fdate(issuedAt)} — ${ftime(issuedAt)}`, 70, 470, `500 24px ${FONT_AR}`, '#7a6a4d', 'left');
+  // fields
+  const box = (X, Y, w, h) => { rr(x, X, Y, w, h, 18); x.fillStyle = '#fff'; x.fill(); x.strokeStyle = '#c99a3c'; x.lineWidth = 2.5; x.stroke(); };
+  box(640, 495, 530, 84); txt(x, 'الزبون:', 1145, 550, `800 32px ${FONT_AR}`, '#2a1f0e', 'right'); txt(x, c.f.name, 1020, 550, `500 32px ${FONT_AR}`, '#000', 'right', 360);
+  box(70, 495, 540, 84); txt(x, 'الهاتف:', 585, 550, `800 32px ${FONT_AR}`, '#2a1f0e', 'right'); txt(x, c.f.phone, 120, 550, `500 32px ${FONT_AR}`, '#000', 'left', 330);
+  box(70, 598, 1100, 138);
+  const dl = wrap(x, c.f.desc || '—', 1040, `500 26px ${FONT_AR}`).slice(0, 4);
+  dl.forEach((l, i) => txt(x, l, 1140, 640 + i * 30, `500 26px ${FONT_AR}`, '#222', 'right'));
+  // amount band
+  rr(x, 70, 756, 1100, 84, 22); x.fillStyle = goldGrad(x, 70, 756, 1170, 840); x.fill(); x.strokeStyle = '#8a6418'; x.lineWidth = 2.5; x.stroke();
+  txt(x, 'المبلغ المطلوب:', 1135, 811, `800 38px ${FONT_AR}`, '#1d1203', 'right'); fit(x, dh(c.f.total), 110, 811, 38, FONT_AR, '#1d1203', 'left', 600, 800);
+  // table
+  const tX = 70, tW = 1100, tY = 862, headH = 64;
+  const footTop = H - 150, sumH = 110, stampH = 200;
+  const rowsN = Math.max(k.rows.length, 6), avail = footTop - 30 - stampH - sumH - (tY + headH);
+  const rh = Math.min(56, avail / rowsN);
+  const cols = [[1170, 1060, 'رقم'], [1060, 720, 'التاريخ'], [720, 390, 'المبلغ المدفوع'], [390, 70, 'الباقي']];
+  rr(x, tX, tY, tW, headH + rh * rowsN, 18); x.fillStyle = '#fff'; x.fill();
+  x.save(); rr(x, tX, tY, tW, headH + rh * rowsN, 18); x.clip();
+  x.fillStyle = goldGrad(x, tX, tY, tX + tW, tY + headH); x.fillRect(tX, tY, tW, headH);
+  x.restore();
+  cols.forEach(([a, b, t]) => txt(x, t, (a + b) / 2, tY + 44, `800 32px ${FONT_AR}`, '#1d1203'));
+  x.strokeStyle = '#c99a3c'; x.lineWidth = 1.5;
+  for (let i = 0; i <= rowsN; i++) { x.beginPath(); x.moveTo(tX, tY + headH + i * rh); x.lineTo(tX + tW, tY + headH + i * rh); x.stroke(); }
+  [1060, 720, 390].forEach(cx => { x.beginPath(); x.moveTo(cx, tY); x.lineTo(cx, tY + headH + rh * rowsN); x.stroke(); });
+  rr(x, tX, tY, tW, headH + rh * rowsN, 18); x.lineWidth = 2.5; x.strokeStyle = '#8a6418'; x.stroke();
+  const fs = Math.max(16, Math.min(28, rh * .5));
+  for (let i = 0; i < rowsN; i++) {
+    const y = tY + headH + i * rh + rh / 2 + fs * .36, r = k.rows[i];
+    txt(x, String(i + 1), 1115, y, `800 ${fs}px ${FONT_AR}`, '#8a6418');
+    if (!r) continue;
+    const col = r.p.v ? '#aaa' : r.p.t === 'out' ? '#b3261e' : '#111';
+    txt(x, `${fdate(r.p.at)}  ${ftime(r.p.at)}`, 890, y, `500 ${fs}px ${FONT_AR}`, col);
+    txt(x, (r.p.t === 'out' ? '− ' : '') + money(r.p.a) + (r.p.v ? ' (ملغاة)' : r.p.t === 'out' ? ' (إرجاع)' : ''), 555, y, `700 ${fs}px ${FONT_AR}`, col);
+    txt(x, r.p.v ? '—' : money(r.rem), 230, y, `700 ${fs}px ${FONT_AR}`, col);
+    if (r.p.v) { x.strokeStyle = '#999'; x.lineWidth = 2; x.beginPath(); x.moveTo(400, y - fs * .3); x.lineTo(1050, y - fs * .3); x.stroke(); }
+  }
+  // summary
+  const sY = tY + headH + rh * rowsN + 24;
+  rr(x, 640, sY, 530, 84, 18); x.fillStyle = '#fbf6e6'; x.fill(); x.strokeStyle = '#c99a3c'; x.lineWidth = 2; x.stroke();
+  txt(x, 'مجموع المدفوع: ' + dh(k.paid), 905, sY + 54, `800 32px ${FONT_AR}`, '#1d1203');
+  const done = k.rem <= 0.005 || c.s === 'closed';
+  rr(x, 70, sY, 540, 84, 18); x.fillStyle = done ? '#e8f4e8' : '#fdeeee'; x.fill(); x.strokeStyle = done ? '#2e7d32' : '#b3261e'; x.stroke();
+  txt(x, k.rem <= 0.005 ? (k.rem < -0.005 ? 'زائد للزبون: ' + dh(-k.rem) : '✓ خالص — لا يوجد باقي') : 'الباقي: ' + dh(k.rem), 340, sY + 54, `800 32px ${FONT_AR}`, done ? '#1d5b21' : '#8c1d18');
+  // stamp + thanks
+  const bY = footTop - 30 - stampH + 10;
+  rr(x, 700, bY, 470, stampH - 20, 22); x.strokeStyle = '#8a6418'; x.lineWidth = 2.5; x.stroke();
+  txt(x, 'ختم المحل', 935, bY + 50, `700 32px ${FONT_AR}`, '#5a3e0a');
+  if (c.s === 'closed') { x.save(); x.translate(935, bY + 120); x.rotate(-.12); x.strokeStyle = '#2e7d32'; x.lineWidth = 4; rr(x, -130, -36, 260, 64, 10); x.stroke(); txt(x, 'مكتمل', 0, 14, `800 40px ${FONT_AR}`, '#2e7d32'); x.restore(); }
+  txt(x, 'Merci pour votre confiance', 360, bY + 55, `italic 600 46px ${FONT_FR}`, '#6b4a12');
+  x.strokeStyle = '#8a6418'; x.lineWidth = 2; x.beginPath(); x.moveTo(170, bY + 82); x.lineTo(550, bY + 82); x.stroke();
+  txt(x, 'شكراً على ثقتكم', 360, bY + 155, `700 58px ${FONT_RQ}`, '#6b4a12');
+  // footer
+  x.fillStyle = goldGrad(x, 0, footTop, W, H); x.fillRect(0, footTop, W, H - footTop);
+  x.strokeStyle = '#5a3e0a'; x.lineWidth = 4; x.strokeRect(22, footTop + 18, W - 44, H - footTop - 40);
+  txt(x, SHOP.footer, W / 2, footTop + 65, `700 28px ${FONT_AR}`, '#1d1203', 'center', 1100);
+  txt(x, 'آخر إيصال يلغي جميع الإيصالات السابقة · شكراً لتفهمكم', W / 2, footTop + 108, `700 24px ${FONT_AR}`, '#3d2c0c');
+  return cv;
+}
+function page2(c, k, issuedAt, url) {
+  const W = 1240, H = 1754, cv = document.createElement('canvas'); cv.width = W; cv.height = H; const x = cv.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+  drawHeader(x, W, 230);
+  txt(x, SHOP.ar, W / 2, 125, `700 80px ${FONT_RQ}`, '#1d1203');
+  txt(x, `${SHOP.fr1} ${SHOP.fr2}`, W / 2, 185, `700 40px ${FONT_FR}`, '#1d1203');
+  txt(x, 'رمز الزبون الخاص بك', W / 2, 340, `800 54px ${FONT_AR}`);
+  txt(x, c.f.name, W / 2, 410, `500 38px ${FONT_AR}`, '#5a3e0a', 'center', 1000);
+  const q = qrCanvas(url, 820), S2 = q.width, X = (W - S2) / 2, Y = 460;
+  rr(x, X - 24, Y - 24, S2 + 48, S2 + 48, 28); x.fillStyle = goldGrad(x, X, Y, X + S2, Y + S2); x.fill();
+  x.imageSmoothingEnabled = false; x.drawImage(q, X, Y);
+  const tY = Y + S2 + 90;
+  txt(x, 'قدّم هذا الرمز في كل زيارة للمحل', W / 2, tY, `800 40px ${FONT_AR}`);
+  txt(x, 'رمز مشفّر ومحمي — لا يُقرأ إلا داخل تطبيق المحل', W / 2, tY + 60, `500 30px ${FONT_AR}`, '#7a6a4d');
+  txt(x, `إيصال رقم ${k.count} · ${fdate(issuedAt)} ${ftime(issuedAt)} · آخر إيصال يلغي ما قبله`, W / 2, tY + 110, `500 28px ${FONT_AR}`, '#7a6a4d');
+  x.fillStyle = goldGrad(x, 0, H - 90, W, H); x.fillRect(0, H - 90, W, 90);
+  txt(x, `${SHOP.addrAr}  ·  ${SHOP.phone}`, W / 2, H - 35, `700 28px ${FONT_AR}`, '#1d1203');
+  return cv;
+}
+async function jpeg(cv) { const b = await new Promise(r => cv.toBlob(r, 'image/jpeg', .9)); return { bytes: new Uint8Array(await b.arrayBuffer()), w: cv.width, h: cv.height }; }
+function makePDF(imgs) {
+  const parts = []; let len = 0; const offs = [];
+  const push = b => { if (typeof b === 'string') b = te.encode(b); parts.push(b); len += b.length; };
+  const obj = (i, body) => { offs[i] = len; push(`${i} 0 obj\n`); body(); push('\nendobj\n'); };
+  push('%PDF-1.4\n%âãÏÓ\n');
+  const n = imgs.length, PW = 595.28, PH = 841.89;
+  obj(1, () => push('<< /Type /Catalog /Pages 2 0 R >>'));
+  obj(2, () => push(`<< /Type /Pages /Kids [${imgs.map((_, k) => `${3 + k * 3} 0 R`).join(' ')}] /Count ${n} >>`));
+  imgs.forEach((j, k) => {
+    const p = 3 + k * 3, cs = `q ${PW} 0 0 ${PH} 0 0 cm /Im0 Do Q`;
+    obj(p, () => push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /XObject << /Im0 ${p + 2} 0 R >> >> /Contents ${p + 1} 0 R >>`));
+    obj(p + 1, () => push(`<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`));
+    obj(p + 2, () => { push(`<< /Type /XObject /Subtype /Image /Width ${j.w} /Height ${j.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${j.bytes.length} >>\nstream\n`); push(j.bytes); push('\nendstream'); });
+  });
+  const total = 3 + n * 3, xr = len;
+  push(`xref\n0 ${total}\n0000000000 65535 f \n`);
+  for (let i = 1; i < total; i++) push(String(offs[i]).padStart(10, '0') + ' 00000 n \n');
+  push(`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xr}\n%%EOF`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
+const safeName = s => s.replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '_').slice(0, 40) || 'client';
+async function receiptPDF(c) {
+  await fontsReady();
+  const k = calc(c), now = Date.now(), url = await codeURL(c);
+  const blob = makePDF([await jpeg(page1(c, k, now)), await jpeg(page2(c, k, now, url))]);
+  return new File([blob], `Recu_${safeName(c.f.name)}_${k.count}_${today()}.pdf`, { type: 'application/pdf' });
+}
+function download(file) { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
+function intlPhone(p) { let d = p.replace(/\D/g, ''); if (d.startsWith('00')) d = d.slice(2); if (d.length === 10 && d[0] === '0') d = '212' + d.slice(1); if (d.length === 9 && /^[5-7]/.test(d)) d = '212' + d; return d; }
+function waText(c) { const k = calc(c); return `${SHOP.ar}\nمرحباً ${c.f.name}،\nإيصال رقم ${k.count}\nالمبلغ المطلوب: ${dh(c.f.total)}\nمجموع المدفوع: ${dh(k.paid)}\nالباقي: ${k.rem > 0.005 ? dh(k.rem) : 'خالص ✓'}\nشكراً على ثقتكم.`; }
+function openWA(c) { const a = document.createElement('a'); a.href = `https://wa.me/${intlPhone(c.f.phone)}?text=${encodeURIComponent(waText(c))}`; a.target = '_blank'; a.rel = 'noopener'; a.click(); }
+function sendDialog(c, title = 'إرسال الإيصال') {
+  let file = null;
+  sheet(`<h3>${esc(title)}</h3><p>أرسل الإيصال الجديد (PDF + الرمز) إلى <b>${esc(c.f.name)}</b> · <span dir="ltr">${esc(c.f.phone)}</span></p>
+  <p class="muted" id="pst">جاري تجهيز الملف…</p>
+  <div class="stack"><button class="btn pri gold" data-s="share" disabled>مشاركة PDF عبر واتساب</button>
+  <button class="btn" data-s="wa">فتح محادثة الزبون في واتساب</button>
+  <button class="btn" data-s="dl" disabled>حفظ PDF في الهاتف</button>
+  <button class="btn" data-s="x">لاحقاً</button></div>`, async (el, close) => {
+    el.addEventListener('click', async e => {
+      const s = e.target.closest('[data-s]')?.dataset.s; if (!s) return;
+      if (s === 'x') return close();
+      if (s === 'wa') return openWA(c);
+      if (!file) return;
+      if (s === 'dl') return download(file);
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file], title: file.name }); } catch (err) { if (err.name !== 'AbortError') { download(file); toast('تعذرت المشاركة، تم حفظ الملف بدلها'); } }
+      } else { download(file); toast('المشاركة غير مدعومة هنا — تم حفظ الملف، أرفقه في واتساب'); }
+    });
+    try { file = await receiptPDF(c); el.querySelector('#pst').textContent = `جاهز (${Math.round(file.size / 1024)} KB). في واتساب اختر الزبون من القائمة.`; el.querySelectorAll('[disabled]').forEach(b => b.disabled = false); }
+    catch (err) { console.error(err); el.querySelector('#pst').textContent = 'تعذر إنشاء الملف: ' + err.message; }
+  });
+}
+
+/* ---------- scanner ---------- */
+let stream = null, scanTimer = null, detector = null, jsqrP = null;
+const loadJsQR = () => jsqrP ??= new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js'; s.onload = res; s.onerror = () => { jsqrP = null; rej(new Error('jsqr')); }; document.head.appendChild(s); });
+async function getDetector() {
+  if (detector) return detector;
+  if ('BarcodeDetector' in window) { try { const f = await BarcodeDetector.getSupportedFormats(); if (f.includes('qr_code')) { const d = new BarcodeDetector({ formats: ['qr_code'] }); return detector = { detect: async src => (await d.detect(src))[0]?.rawValue }; } } catch { } }
+  await loadJsQR();
+  const cv = document.createElement('canvas'), x = cv.getContext('2d', { willReadFrequently: true });
+  return detector = { detect: async src => { const w = src.videoWidth || src.naturalWidth || src.width, h = src.videoHeight || src.naturalHeight || src.height; if (!w) return; const sc = Math.min(1, 1000 / Math.max(w, h)); cv.width = w * sc; cv.height = h * sc; x.drawImage(src, 0, 0, cv.width, cv.height); return window.jsQR(x.getImageData(0, 0, cv.width, cv.height).data, cv.width, cv.height)?.data; } };
+}
+async function startScan() {
+  go('scan'); $('#scanHint').textContent = 'وجّه الكاميرا نحو الرمز';
+  try {
+    const d = await getDetector();
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 } }, audio: false });
+    const v = $('#video'); v.srcObject = stream; await v.play();
+    const tick = async () => { if (!stream) return; try { const r = await d.detect(v); if (r) { stopScan(); navigator.vibrate?.(80); history.replaceState({ v: 'list' }, ''); show('list'); return handleCode(r); } } catch { } scanTimer = setTimeout(tick, 220); };
+    tick();
+  } catch (e) { $('#scanHint').textContent = e.message === 'jsqr' ? 'القارئ يحتاج اتصالاً بالإنترنت أول مرة' : 'تعذر فتح الكاميرا — اسمح بالوصول إليها أو استعمل «من صورة»'; }
+}
+function stopScan() { clearTimeout(scanTimer); if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; } }
+$('#scanBtn').onclick = startScan;
+$('#scanCancel').onclick = back;
+$('#scanFile').onclick = () => $('#scanImg').click();
+$('#scanImg').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try { const d = await getDetector(); const img = await createImageBitmap(f); const r = await d.detect(img); if (!r) return toast('لم يتم العثور على رمز في الصورة'); stopScan(); history.replaceState({ v: 'list' }, ''); show('list'); handleCode(r); }
+  catch { toast('تعذرت قراءة الصورة'); }
+};
+async function handleCode(text) {
+  const m = String(text).match(/#c=([A-Za-z0-9_-]+)/);
+  if (!m) return info('رمز غير معروف', 'هذا الرمز ليس من إيصالات مجوهرات عبد الحنين.');
+  let qr;
+  try { qr = norm(await dec(m[1])); }
+  catch (e) {
+    return info(e.message === 'kid' ? 'كلمة سر مختلفة' : '⚠ رمز مزوّر أو معدّل', e.message === 'kid' ? 'هذا الإيصال صدر بكلمة سر محل مختلفة عن كلمة سر هذا الهاتف. تأكد أن بصمة كلمة السر هي نفسها في الإعدادات على الهاتفين.' : '<b>لا تُكمل أي عملية.</b> هذا الرمز لم يصدر من تطبيق المحل أو تم تعديله.');
+  }
+  if (S.role !== 'main' && navigator.onLine && Drive.valid()) { try { await sync(false); } catch { } }
+  const lc = S.cs.get(qr.id); let state;
+  if (!lc) { await save(qr, true); await meta.set('dirty', true); scheduleSync(); state = 'imported'; }
+  else { state = compare(lc, qr); if (state === 'newer' || state === 'diverged') { await save(merge(lc, qr), true); await meta.set('dirty', true); scheduleSync(); } }
+  const now = S.cs.get(qr.id);
+  openCust(qr.id, { state, qrCount: qr.p.length, localCount: now.p.length });
+}
+
+/* ---------- Google Drive sync ---------- */
+const Drive = {
+  tok: null, exp: 0, gisP: null, client: null,
+  valid() { return !!this.tok && Date.now() < this.exp - 60e3; },
+  loadGIS() { return this.gisP ??= new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.onload = res; s.onerror = () => { this.gisP = null; rej(new Error('gis')); }; document.head.appendChild(s); }); },
+  async auth(interactive) {
+    if (this.valid()) return true;
+    if (!S.clientId) throw new Error('noclient');
+    if (!interactive) return false;
+    await this.loadGIS();
+    return new Promise((res, rej) => {
+      const cl = google.accounts.oauth2.initTokenClient({
+        client_id: S.clientId, scope: SCOPE,
+        callback: r => { if (r.error) return rej(new Error(r.error)); this.tok = r.access_token; this.exp = Date.now() + (r.expires_in || 3600) * 1000; meta.set('gtok', { t: this.tok, e: this.exp }); S.gConnected = true; meta.set('gConnected', true); res(true); },
+        error_callback: e => rej(new Error(e?.type || 'popup'))
+      });
+      cl.requestAccessToken({ prompt: S.gConnected ? '' : 'consent' });
+    });
+  },
+  async api(url, opt = {}) {
+    const r = await fetch(url, { ...opt, headers: { ...(opt.headers || {}), Authorization: 'Bearer ' + this.tok } });
+    if (r.status === 401) { this.tok = null; meta.del('gtok'); throw new Error('auth'); }
+    if (!r.ok) throw new Error('Drive ' + r.status);
+    return r;
+  },
+  async find(q) { const r = await this.api(API + '/files?' + new URLSearchParams({ q, fields: 'files(id,name,modifiedTime)', pageSize: '200', spaces: 'drive' })); return (await r.json()).files || []; },
+  async folder() {
+    if (S.gFolder) return S.gFolder;
+    let f = (await this.find(`name='${FOLDER}' and mimeType='application/vnd.google-apps.folder' and trashed=false`))[0];
+    if (!f) f = await (await this.api(API + '/files?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: FOLDER, mimeType: 'application/vnd.google-apps.folder' }) })).json();
+    S.gFolder = f.id; await meta.set('gFolder', f.id); return f.id;
+  },
+  async read(id) { return (await this.api(API + `/files/${id}?alt=media`)).text(); },
+  async create(name, parent, content) {
+    const fd = new FormData();
+    fd.append('metadata', new Blob([JSON.stringify({ name, parents: [parent], mimeType: 'application/json' })], { type: 'application/json' }));
+    fd.append('file', new Blob([content], { type: 'application/json' }));
+    return (await this.api(UP + '/files?uploadType=multipart&fields=id', { method: 'POST', body: fd })).json();
+  },
+  async update(id, content) { return this.api(UP + `/files/${id}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: content }); },
+  async remove(id) { return this.api(API + `/files/${id}`, { method: 'DELETE' }); }
+};
+function setSync(st, err = '') {
+  S.syncState = st; S.syncErr = err;
+  $('#syncDot').className = 'dot ' + ({ ok: 'ok', busy: 'busy', 'need-auth': 'warn', offline: 'warn', err: 'err' }[st] || '');
+  const b = $('#authBanner');
+  if (st === 'need-auth' && S.clientId) b.innerHTML = `<button class="banner warn" style="width:100%;text-align:start;cursor:pointer" id="reauth">انتهت جلسة Google — اضغط هنا لإعادة الاتصال والمزامنة</button>`;
+  else if (st === 'err') b.innerHTML = `<div class="banner bad">خطأ في المزامنة: ${esc(err)}</div>`;
+  else if (!S.clientId) b.innerHTML = `<button class="banner info" style="width:100%;text-align:start;cursor:pointer" data-goset>المزامنة مع Google Drive غير مفعّلة — اضغط للإعداد</button>`;
+  else b.innerHTML = '';
+  if (current === 'set') renderSettings();
+}
+$('#authBanner').addEventListener('click', e => { if (e.target.closest('#reauth')) sync(true).catch(() => { }); if (e.target.closest('[data-goset]')) { renderSettings(); go('set'); } });
+async function fileContent(list) { return JSON.stringify({ app: 'bijouterie-abd-elhanine', v: 1, kid: S.kidHex, updatedAt: Date.now(), by: S.device, data: await enc(list.map(pack)) }); }
+let syncing = null, syncTimer = null;
+function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(() => sync(false).catch(() => { }), 4000); }
+function sync(interactive) {
+  if (syncing) return syncing;
+  syncing = (async () => {
+    if (!S.clientId) return setSync('off');
+    if (!navigator.onLine) return setSync('offline');
+    try { if (!await Drive.auth(interactive)) return setSync('need-auth'); }
+    catch (e) { setSync(e.message === 'popup_closed' ? 'need-auth' : 'err', authMsg(e)); throw e; }
+    setSync('busy');
+    try {
+      const folder = await Drive.folder();
+      const files = await Drive.find(`'${folder}' in parents and trashed=false`);
+      const main = files.find(f => f.name === DATA);
+      let remote = [];
+      if (main) {
+        const j = JSON.parse(await Drive.read(main.id));
+        if (j.kid !== S.kidHex) throw new Error('kid');
+        remote = (await dec(j.data)).map(norm);
+      }
+      const rmap = new Map(remote.map(c => [c.id, c])), ids = new Set([...rmap.keys(), ...S.cs.keys()]);
+      const localChanged = []; let needUpload = !main;
+      const merged = [];
+      for (const id of ids) {
+        const l = S.cs.get(id), r = rmap.get(id), m = merge(l, r);
+        merged.push(m);
+        if (!l || compare(m, l) !== 'same') localChanged.push(m);
+        if (!r || compare(m, r) !== 'same') needUpload = true;
+      }
+      if (localChanged.length) { localChanged.forEach(c => S.cs.set(c.id, c)); await store.putMany(localChanged); }
+      let content = null;
+      if (needUpload) { content = await fileContent(merged); main ? await Drive.update(main.id, content) : await Drive.create(DATA, folder, content); }
+      const bname = `backup-${today()}.json`;
+      if (!files.some(f => f.name === bname)) {
+        await Drive.create(bname, folder, content || await fileContent(merged));
+        const backups = files.filter(f => /^backup-\d{4}-\d\d-\d\d\.json$/.test(f.name)).map(f => f.name === bname ? null : f).filter(Boolean).sort((a, b) => b.name.localeCompare(a.name));
+        for (const old of backups.slice(KEEP_BACKUPS - 1)) await Drive.remove(old.id).catch(() => { });
+      }
+      S.lastSync = Date.now(); await meta.set('lastSync', S.lastSync); await meta.set('dirty', false);
+      setSync('ok');
+      if (localChanged.length) { if (current === 'list') renderList(); if (current === 'cust') renderCust(); }
+    } catch (e) {
+      if (e.message === 'auth') { setSync('need-auth'); }
+      else { setSync('err', e.message === 'kid' ? 'كلمة سر هذا الهاتف تختلف عن كلمة سر البيانات في Drive' : e.message); }
+      throw e;
+    }
+  })().finally(() => { syncing = null; });
+  return syncing;
+}
+function authMsg(e) { return { noclient: 'لم يتم إدخال Client ID', gis: 'تعذر تحميل خدمة Google (تحقق من الإنترنت)', popup_failed_to_open: 'المتصفح منع نافذة Google', access_denied: 'تم رفض الإذن' }[e.message] || e.message; }
+window.addEventListener('online', () => sync(false).catch(() => { }));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.key) sync(false).catch(() => { }); });
+setInterval(() => { if (document.visibilityState === 'visible' && S.key && Drive.valid()) sync(false).catch(() => { }); }, 5 * 60e3);
+$('#syncBtn').onclick = async () => {
+  if (!S.clientId) { renderSettings(); return go('set'); }
+  try { await sync(true); toast(S.syncState === 'ok' ? 'تمت المزامنة ✓' : S.syncState === 'offline' ? 'لا يوجد اتصال بالإنترنت' : 'لم تكتمل المزامنة'); } catch (e) { toast('تعذرت المزامنة'); }
+};
+
+/* ---------- settings ---------- */
+function renderSettings() {
+  const st = { ok: 'متصل ✓', busy: 'جاري المزامنة…', 'need-auth': 'يحتاج إعادة الاتصال', offline: 'بدون إنترنت', err: 'خطأ: ' + S.syncErr, off: 'غير مفعّل' }[S.syncState] || S.syncState;
+  $('#v-set').innerHTML = `<h2>الإعدادات</h2>
+  <h3>نوع هذا الهاتف</h3><div class="card"><div class="seg" id="roleSeg"><button data-r="main" class="${S.role === 'main' ? 'on' : ''}">الهاتف الرئيسي<small>كل العمليات مسموحة</small></button><button data-r="sec" class="${S.role !== 'main' ? 'on' : ''}">هاتف ثانوي<small>العمليات الحساسة بعد المزامنة</small></button></div></div>
+  <h3>Google Drive</h3><div class="card">
+    <p style="margin:0 0 6px">الحالة: <b>${esc(st)}</b></p>
+    <p class="muted" style="margin:0">آخر مزامنة: ${S.lastSync ? fdate(S.lastSync) + ' ' + ftime(S.lastSync) : '—'}</p>
+    <label for="cid">Client ID</label><input id="cid" dir="ltr" value="${esc(S.clientId)}" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off">
+    <div class="row"><button class="btn dark" id="cidSave">حفظ والاتصال</button><button class="btn" id="syncNow">مزامنة الآن</button></div>
+    <p class="muted">البيانات تُحفظ مشفّرة في مجلد «${FOLDER}» داخل Drive، مع نسخة يومية لآخر ${KEEP_BACKUPS} يوماً. يجب أن يُضاف عنوان هذا الموقع (<span dir="ltr">${esc(location.origin)}</span>) في Authorized JavaScript origins.</p>
+  </div>
+  <h3>كلمة سر المحل</h3><div class="card"><p style="margin:0">بصمة كلمة السر: <span class="fp">${S.kidHex}</span></p><p class="muted">يجب أن تكون نفس البصمة على الهاتفين. إن اختلفت، فكلمة السر ليست نفسها.</p></div>
+  <h3>نسخة احتياطية يدوية</h3><div class="card"><div class="row" style="margin-top:0"><button class="btn" id="exp">تصدير ملف</button><button class="btn" id="imp">استيراد ملف</button></div><input type="file" id="impF" accept=".json,application/json" hidden><p class="muted">ملف مشفّر بكلمة سر المحل. الاستيراد يدمج البيانات ولا يحذف شيئاً.</p><p class="muted" id="persist"></p></div>
+  <h3>هذا الهاتف</h3><div class="card"><label for="dev">اسم الهاتف</label><input id="dev" value="${esc(S.device)}" maxlength="30"><p class="muted">عدد الملفات: ${[...S.cs.values()].filter(c => !c.del).length}</p><button class="btn red wide" id="reset">مسح بيانات هذا الهاتف</button></div>
+  <div class="row"><button class="btn wide" id="setBack">رجوع</button></div>`;
+  navigator.storage?.persisted?.().then(p => { const e = $('#persist'); if (e) e.textContent = p ? 'التخزين الدائم مفعّل ✓ (المتصفح لن يحذف البيانات تلقائياً)' : 'التخزين الدائم غير مفعّل — ثبّت التطبيق على الشاشة الرئيسية لتفعيله.'; });
+}
+$('#v-set').addEventListener('click', async e => {
+  const t = e.target.closest('button'); if (!t) return;
+  if (t.dataset.r) { if (t.dataset.r === 'main' && S.role !== 'main' && !await ask('الهاتف الرئيسي', 'اجعل هاتفاً واحداً فقط رئيسياً. هل هذا هو الهاتف الرئيسي للمحل؟', 'نعم')) return; S.role = t.dataset.r; await meta.set('role', S.role); renderSettings(); }
+  else if (t.id === 'cidSave') { const v = $('#cid').value.trim(); if (v && !/\.apps\.googleusercontent\.com$/.test(v)) return toast('الـ Client ID يجب أن ينتهي بـ .apps.googleusercontent.com'); S.clientId = v; await meta.set('clientId', v); if (v) sync(true).then(() => toast('تم الاتصال والمزامنة ✓')).catch(() => { }); else setSync('off'); }
+  else if (t.id === 'syncNow') sync(true).then(() => toast('تمت المزامنة ✓')).catch(() => { });
+  else if (t.id === 'exp') { const f = new File([await fileContent([...S.cs.values()])], `bijouterie-backup-${today()}.json`, { type: 'application/json' }); download(f); }
+  else if (t.id === 'imp') $('#impF').click();
+  else if (t.id === 'reset') { if (await ask('مسح بيانات هذا الهاتف', 'سيُحذف كل شيء من هذا الهاتف فقط (الزبائن وكلمة السر والإعدادات). تأكد أن المزامنة مع Drive تمت قبل ذلك.', 'مسح', true)) { await store.clear(); for (const k of ['key', 'kid', 'role', 'clientId', 'lastSync', 'gFolder', 'gtok', 'gConnected', 'dirty', 'device']) await meta.del(k); location.reload(); } }
+  else if (t.id === 'setBack') back();
+});
+$('#v-set').addEventListener('change', async e => {
+  if (e.target.id === 'dev') { S.device = e.target.value.trim(); await meta.set('device', S.device); }
+  if (e.target.id === 'impF') {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    try { const j = JSON.parse(await f.text()); if (j.kid !== S.kidHex) throw new Error('kid'); const list = (await dec(j.data)).map(norm); const ch = []; for (const r of list) { const m = merge(S.cs.get(r.id), r); ch.push(m); S.cs.set(m.id, m); } await store.putMany(ch); await meta.set('dirty', true); scheduleSync(); toast(`تم استيراد ${list.length} ملف`); }
+    catch (err) { info('تعذر الاستيراد', err.message === 'kid' ? 'هذا الملف مشفّر بكلمة سر مختلفة.' : 'الملف غير صالح.'); }
+  }
+});
+$('#setBtn').onclick = () => { renderSettings(); go('set'); };
+$('#newBtn').onclick = renderNew;
+
+/* ---------- setup ---------- */
+function renderSetup() {
+  let role = 'main';
+  $('#v-setup').innerHTML = `<div class="rcpt" style="margin-bottom:12px">${headHTML()}</div>
+  <div class="card"><h2 style="margin-top:0">إعداد التطبيق</h2>
+  <p class="muted" style="margin-top:0">مرة واحدة فقط على هذا الهاتف.</p>
+  <label>نوع هذا الهاتف</label>
+  <div class="seg" id="sRole"><button data-r="main" class="on">الهاتف الرئيسي<small>أول هاتف في المحل</small></button><button data-r="sec">هاتف ثانوي<small>هاتف إضافي</small></button></div>
+  <label for="pw1">كلمة سر المحل</label><input id="pw1" type="password" autocomplete="new-password" placeholder="8 أحرف على الأقل">
+  <div id="pw2w"><label for="pw2">تأكيد كلمة السر</label><input id="pw2" type="password" autocomplete="new-password"></div>
+  <p class="muted" id="sNote">كلمة السر تشفّر الأكواد والنسخ الاحتياطية. <b>إذا نُسيت فلا يمكن استرجاع البيانات</b>، فاكتبها في ورقة واحفظها في مكان آمن.</p>
+  <label for="sdev">اسم هذا الهاتف</label><input id="sdev" placeholder="هاتف المحل" maxlength="30">
+  <label for="scid">Google Client ID (يمكن إضافته لاحقاً)</label><input id="scid" dir="ltr" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off">
+  <div class="row"><button class="btn pri gold wide" id="sGo">بدء الاستعمال</button></div></div>`;
+  const el = $('#v-setup');
+  el.querySelector('#sRole').onclick = e => { const b = e.target.closest('button'); if (!b) return; role = b.dataset.r; el.querySelectorAll('#sRole button').forEach(x => x.classList.toggle('on', x === b)); el.querySelector('#pw2w').style.display = role === 'main' ? '' : 'none'; el.querySelector('#sNote').innerHTML = role === 'main' ? 'كلمة السر تشفّر الأكواد والنسخ الاحتياطية. <b>إذا نُسيت فلا يمكن استرجاع البيانات</b>، فاكتبها في ورقة واحفظها في مكان آمن.' : 'اكتب نفس كلمة سر الهاتف الرئيسي، ثم تأكد أن «بصمة كلمة السر» في الإعدادات هي نفسها على الهاتفين.'; };
+  el.querySelector('#sGo').onclick = async () => {
+    const p1 = el.querySelector('#pw1').value, p2 = el.querySelector('#pw2').value, cid = el.querySelector('#scid').value.trim();
+    if (p1.length < 8) return toast('كلمة السر قصيرة (8 أحرف على الأقل)');
+    if (role === 'main' && p1 !== p2) return toast('كلمتا السر غير متطابقتين');
+    if (cid && !/\.apps\.googleusercontent\.com$/.test(cid)) return toast('Client ID غير صحيح');
+    const b = el.querySelector('#sGo'); b.disabled = true; b.textContent = 'جاري التجهيز…';
+    const { key, kid } = await deriveKey(p1);
+    await meta.set('key', key); await meta.set('kid', kid); await meta.set('role', role); await meta.set('device', el.querySelector('#sdev').value.trim() || (role === 'main' ? 'الهاتف الرئيسي' : 'هاتف ثانوي'));
+    if (cid) await meta.set('clientId', cid);
+    try { await navigator.storage?.persist?.(); } catch { }
+    await boot();
+    info('تم الإعداد ✓', `بصمة كلمة السر: <span class="fp">${hex(kid)}</span><br><br>${role === 'main' ? 'اكتب كلمة السر وهذه البصمة في ورقة واحفظها في المحل.' : 'قارن هذه البصمة مع الهاتف الرئيسي (الإعدادات ← كلمة سر المحل).'}${cid ? '<br><br>اضغط زر المزامنة أعلى الشاشة للاتصال بـ Google Drive.' : ''}`);
+  };
+}
+
+/* ---------- customer landing (opened from a receipt QR without the app) ---------- */
+function renderLanding() {
+  $('#v-landing').innerHTML = `<div class="landing"><div class="rcpt">${headHTML()}
+  <h2 style="margin:18px 0 6px">إيصال مجوهرات عبد الحنين</h2>
+  <p>هذا الرمز خاص بملف دفعاتك لدى المحل، وهو مشفّر ولا يُقرأ إلا داخل تطبيق المحل.</p>
+  <p class="muted">تفاصيل دفعاتك (المبلغ المطلوب، المدفوع، الباقي) موجودة في الصفحة الأولى من ملف PDF الذي توصلت به. احتفظ بآخر إيصال وقدّمه في زيارتك القادمة.</p>
+  <p class="muted">Ce code est votre reçu chiffré. Le détail de vos paiements se trouve à la première page du PDF reçu.</p>
+  <p><b>${SHOP.addrAr}</b><br><a href="tel:+212${SHOP.phone.replace(/\s/g, '').slice(1)}" dir="ltr">${SHOP.phone}</a></p>
+  <p style="font:700 34px 'Aref Ruqaa',serif;color:#6b4a12;margin:6px 0">شكراً على ثقتكم</p></div>
+  <p style="margin-top:18px"><a href="${esc(baseURL())}" id="ownerLink" style="font-size:13px;color:var(--muted)">صاحب المحل؟ افتح التطبيق</a></p></div>`;
+  $('#ownerLink').onclick = e => { e.preventDefault(); history.replaceState(null, '', baseURL()); renderSetup(); show('setup'); };
+}
+
+/* ---------- boot ---------- */
+async function boot() {
+  S.key = await meta.get('key'); const kid = await meta.get('kid');
+  const hashCode = location.hash.startsWith('#c=') ? location.hash : '';
+  if (!S.key || !kid) { if (hashCode) { renderLanding(); show('landing'); } else { renderSetup(); show('setup'); } return; }
+  S.kid = kid; S.kidHex = hex(kid);
+  S.role = await meta.get('role') || 'main'; S.clientId = await meta.get('clientId') || ''; S.lastSync = await meta.get('lastSync') || 0;
+  S.gFolder = await meta.get('gFolder') || ''; S.gConnected = !!await meta.get('gConnected'); S.device = await meta.get('device') || '';
+  const gt = await meta.get('gtok'); if (gt && gt.e > Date.now() + 60e3) { Drive.tok = gt.t; Drive.exp = gt.e; }
+  S.cs = new Map((await store.all()).map(c => [c.id, norm(c)]));
+  history.replaceState({ v: 'list' }, '', baseURL());
+  renderList(); show('list');
+  setSync(S.clientId ? (Drive.valid() ? 'ok' : 'need-auth') : 'off');
+  if (hashCode) handleCode(hashCode);
+  if (Drive.valid()) sync(false).catch(() => { });
+}
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
+window.__app = { S, enc, dec, merge, compare, calc, receiptPDF, handleCode, norm, pack };
+boot().catch(e => { document.body.innerHTML = `<p style="padding:20px">تعذر تشغيل التطبيق: ${esc(e.message)}</p>`; });
+}

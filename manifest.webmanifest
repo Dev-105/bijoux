@@ -1,0 +1,18 @@
+{
+  "name": "مجوهرات عبد الحنين — دفتر الدفعات",
+  "short_name": "عبد الحنين",
+  "description": "دفتر دفعات الزبائن مع إيصالات PDF ورموز QR مشفّرة",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4ecd8",
+  "theme_color": "#b8892c",
+  "icons": [
+    {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
