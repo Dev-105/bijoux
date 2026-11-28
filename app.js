@@ -10,6 +10,7 @@ const SHOP = {
   phone: '06 10 48 83 92',
   footer: 'نرجو التأكد من اختياركم قبل إتمام الشراء، فالقطع المباعة لا تُسترجع ولا تُستبدل.'
 };
+const CFG = window.SHOP_CONFIG || {};
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const API = 'https://www.googleapis.com/drive/v3', UP = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER = 'Bijouterie Abd Elhanine', DATA = 'bijouterie-data.json', KEEP_BACKUPS = 30;
@@ -49,7 +50,8 @@ async function deriveKey(pw) {
   const p = s => ({ name: 'PBKDF2', salt: te.encode('bijouterie-abd-elhanine/v1/' + s), iterations: 310000, hash: 'SHA-256' });
   const key = await crypto.subtle.deriveKey(p('key'), base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   const kid = new Uint8Array(await crypto.subtle.deriveBits(p('fingerprint'), base, 16));
-  return { key, kid };
+  const gs = b64u(new Uint8Array(await crypto.subtle.deriveBits(p('server-secret'), base, 192)));
+  return { key, kid, gs };
 }
 const hex = b => [...b].map(x => x.toString(16).padStart(2, '0')).join('').toUpperCase();
 async function zip(bytes, dir) { const s = new Blob([bytes]).stream().pipeThrough(dir ? new CompressionStream('deflate-raw') : new DecompressionStream('deflate-raw')); return new Uint8Array(await new Response(s).arrayBuffer()); }
@@ -135,6 +137,7 @@ function show(v) {
   document.querySelectorAll('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + v));
   $('#dock').style.display = v === 'list' ? '' : 'none';
   $('#topbar').style.display = v === 'landing' ? 'none' : '';
+  $('#syncBtn').hidden = $('#setBtn').hidden = !S.key;
   if (v !== 'scan') stopScan();
   window.scrollTo(0, 0);
 }
@@ -212,7 +215,7 @@ $('#v-cust').addEventListener('click', e => {
 /* guard sensitive actions on the secondary phone */
 async function guard(what) {
   if (S.role === 'main' || Date.now() - S.lastSync < FRESH_MS) return true;
-  if (navigator.onLine && Drive.valid()) { try { toast('جاري المزامنة قبل ' + what + '…'); await sync(false); if (Date.now() - S.lastSync < 60e3) return true; } catch { } }
+  if (navigator.onLine && canAuto()) { try { toast('جاري المزامنة قبل ' + what + '…'); await sync(false); if (Date.now() - S.lastSync < 60e3) return true; } catch { } }
   info('عملية محمية', `<b>${esc(what)}</b> غير مسموح على الهاتف الثانوي إلا بعد مزامنة حديثة مع Drive (أقل من 15 دقيقة)، حتى لا نعتمد على إيصال قديم.<br><br>اتصل بالإنترنت ثم اضغط زر المزامنة أعلى الشاشة، أو قم بالعملية من الهاتف الرئيسي.`);
   return false;
 }
@@ -468,6 +471,8 @@ async function receiptPDF(c) {
   return new File([blob], `Recu_${safeName(c.f.name)}_${k.count}_${today()}.pdf`, { type: 'application/pdf' });
 }
 function download(file) { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
+// the number as WhatsApp search finds it: digits without the leading 0 or country code (6XXXXXXXX)
+function searchNum(p) { const d = intlPhone(p); return d.startsWith('212') ? d.slice(3) : p.replace(/\D/g, ''); }
 function intlPhone(p) { let d = p.replace(/\D/g, ''); if (d.startsWith('00')) d = d.slice(2); if (d.length === 10 && d[0] === '0') d = '212' + d.slice(1); if (d.length === 9 && /^[5-7]/.test(d)) d = '212' + d; return d; }
 function waText(c) { const k = calc(c); return `${SHOP.ar}\nمرحباً ${c.f.name}،\nإيصال رقم ${k.count}\nالمبلغ المطلوب: ${dh(c.f.total)}\nمجموع المدفوع: ${dh(k.paid)}\nالباقي: ${k.rem > 0.005 ? dh(k.rem) : 'خالص ✓'}\nشكراً على ثقتكم.`; }
 function openWA(c) { const a = document.createElement('a'); a.href = `https://wa.me/${intlPhone(c.f.phone)}?text=${encodeURIComponent(waText(c))}`; a.target = '_blank'; a.rel = 'noopener'; a.click(); }
@@ -476,6 +481,7 @@ function sendDialog(c, title = 'إرسال الإيصال') {
   sheet(`<h3>${esc(title)}</h3><p>أرسل الإيصال الجديد (PDF + الرمز) إلى <b>${esc(c.f.name)}</b> · <span dir="ltr">${esc(c.f.phone)}</span></p>
   <p class="muted" id="pst">جاري تجهيز الملف…</p>
   <div class="stack"><button class="btn pri gold" data-s="share" disabled>مشاركة PDF عبر واتساب</button>
+  <p class="muted" style="margin:0">عند المشاركة يُنسخ رقم الزبون تلقائياً: في واتساب اضغط 🔍 والصقه.</p>
   <button class="btn" data-s="wa">فتح محادثة الزبون في واتساب</button>
   <button class="btn" data-s="dl" disabled>حفظ PDF في الهاتف</button>
   <button class="btn" data-s="x">لاحقاً</button></div>`, async (el, close) => {
@@ -485,6 +491,8 @@ function sendDialog(c, title = 'إرسال الإيصال') {
       if (s === 'wa') return openWA(c);
       if (!file) return;
       if (s === 'dl') return download(file);
+      const num = searchNum(c.f.phone);
+      copyText(num).then(ok => ok && toast(`تم نسخ الرقم ${num} — الصقه في بحث واتساب`, 4000));
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         try { await navigator.share({ files: [file], title: file.name }); } catch (err) { if (err.name !== 'AbortError') { download(file); toast('تعذرت المشاركة، تم حفظ الملف بدلها'); } }
       } else { download(file); toast('المشاركة غير مدعومة هنا — تم حفظ الملف، أرفقه في واتساب'); }
@@ -524,6 +532,12 @@ $('#scanImg').onchange = async e => {
   catch { toast('تعذرت قراءة الصورة'); }
 };
 async function handleCode(text) {
+  const lk = String(text).match(/#l=([A-Za-z0-9_-]+)/);
+  if (lk) {
+    let v; try { v = await dec(lk[1]); } catch (e) { return info('رمز ربط غير صالح', e.message === 'kid' ? 'كلمة سر هذا الهاتف تختلف عن كلمة سر الهاتف الرئيسي.' : 'هذا الرمز غير صالح.'); }
+    if (await saveGas(v.u, v.s)) { toast('تم ربط هذا الهاتف بـ Drive ✓'); if (current === 'set') renderSettings(); }
+    return;
+  }
   const m = String(text).match(/#c=([A-Za-z0-9_-]+)/);
   if (!m) return info('رمز غير معروف', 'هذا الرمز ليس من إيصالات مجوهرات عبد الحنين.');
   let qr;
@@ -531,7 +545,7 @@ async function handleCode(text) {
   catch (e) {
     return info(e.message === 'kid' ? 'كلمة سر مختلفة' : '⚠ رمز مزوّر أو معدّل', e.message === 'kid' ? 'هذا الإيصال صدر بكلمة سر محل مختلفة عن كلمة سر هذا الهاتف. تأكد أن بصمة كلمة السر هي نفسها في الإعدادات على الهاتفين.' : '<b>لا تُكمل أي عملية.</b> هذا الرمز لم يصدر من تطبيق المحل أو تم تعديله.');
   }
-  if (S.role !== 'main' && navigator.onLine && Drive.valid()) { try { await sync(false); } catch { } }
+  if (S.role !== 'main' && navigator.onLine && canAuto()) { try { await sync(false); } catch { } }
   const lc = S.cs.get(qr.id); let state;
   if (!lc) { await save(qr, true); await meta.set('dirty', true); scheduleSync(); state = 'imported'; }
   else { state = compare(lc, qr); if (state === 'newer' || state === 'diverged') { await save(merge(lc, qr), true); await meta.set('dirty', true); scheduleSync(); } }
@@ -582,9 +596,9 @@ function setSync(st, err = '') {
   S.syncState = st; S.syncErr = err;
   $('#syncDot').className = 'dot ' + ({ ok: 'ok', busy: 'busy', 'need-auth': 'warn', offline: 'warn', err: 'err' }[st] || '');
   const b = $('#authBanner');
-  if (st === 'need-auth' && S.clientId) b.innerHTML = `<button class="banner warn" style="width:100%;text-align:start;cursor:pointer" id="reauth">انتهت جلسة Google — اضغط هنا لإعادة الاتصال والمزامنة</button>`;
+  if (st === 'need-auth' && !S.gas && S.clientId) b.innerHTML = `<button class="banner warn" style="width:100%;text-align:start;cursor:pointer" id="reauth">انتهت جلسة Google — اضغط هنا لإعادة الاتصال والمزامنة</button>`;
   else if (st === 'err') b.innerHTML = `<div class="banner bad">خطأ في المزامنة: ${esc(err)}</div>`;
-  else if (!S.clientId) b.innerHTML = `<button class="banner info" style="width:100%;text-align:start;cursor:pointer" data-goset>المزامنة مع Google Drive غير مفعّلة — اضغط للإعداد</button>`;
+  else if (!linked()) b.innerHTML = `<button class="banner info" style="width:100%;text-align:start;cursor:pointer" data-goset>المزامنة مع Google Drive غير مفعّلة — اضغط للإعداد</button>`;
   else b.innerHTML = '';
   if (current === 'set') renderSettings();
 }
@@ -592,88 +606,222 @@ $('#authBanner').addEventListener('click', e => { if (e.target.closest('#reauth'
 async function fileContent(list) { return JSON.stringify({ app: 'bijouterie-abd-elhanine', v: 1, kid: S.kidHex, updatedAt: Date.now(), by: S.device, data: await enc(list.map(pack)) }); }
 let syncing = null, syncTimer = null;
 function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(() => sync(false).catch(() => { }), 4000); }
+const linked = () => !!(S.gas || S.clientId);
+const canAuto = () => !!S.gas || Drive.valid();
+function codeGS(secret) {
+  return `// مجوهرات عبد الحنين — خادم المزامنة مع Google Drive
+// لا تشارك هذا الكود مع أحد: فيه الرمز السري للمحل.
+const SECRET = '${secret}';
+const FOLDER = '${FOLDER}';
+const DATA = '${DATA}';
+const KEEP = ${KEEP_BACKUPS};
+
+function doPost(e) {
+  try {
+    const req = JSON.parse(e.postData.contents);
+    const cache = CacheService.getScriptCache(), bad = Number(cache.get('bad') || 0);
+    if (bad >= 30) return out_({ ok: false, error: 'locked' });
+    if (req.secret !== SECRET) { cache.put('bad', String(bad + 1), 900); return out_({ ok: false, error: 'secret' }); }
+    const folder = folder_();
+    if (req.action === 'ping') return out_({ ok: true });
+    if (req.action === 'get') {
+      const f = find_(folder, DATA);
+      return out_({ ok: true, content: f ? f.getBlob().getDataAsString() : null, modified: f ? f.getLastUpdated().getTime() : 0 });
+    }
+    if (req.action === 'put') {
+      const lock = LockService.getScriptLock();
+      lock.waitLock(20000);
+      try {
+        let f = find_(folder, DATA);
+        if (f && req.base && f.getLastUpdated().getTime() > req.base) return out_({ ok: false, error: 'conflict' });
+        if (f) f.setContent(req.content); else f = folder.createFile(DATA, req.content, 'application/json');
+        backup_(folder, req.content);
+        return out_({ ok: true, modified: f.getLastUpdated().getTime() });
+      } finally { lock.releaseLock(); }
+    }
+    return out_({ ok: false, error: 'action' });
+  } catch (err) {
+    return out_({ ok: false, error: String(err) });
+  }
+}
+function doGet() { return out_({ ok: true, app: 'bijouterie' }); }
+function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+function folder_() { const it = DriveApp.getFoldersByName(FOLDER); return it.hasNext() ? it.next() : DriveApp.createFolder(FOLDER); }
+function find_(folder, name) { const it = folder.getFilesByName(name); return it.hasNext() ? it.next() : null; }
+function backup_(folder, content) {
+  const name = 'backup-' + Utilities.formatDate(new Date(), 'Africa/Casablanca', 'yyyy-MM-dd') + '.json';
+  const f = find_(folder, name);
+  if (f) f.setContent(content); else folder.createFile(name, content, 'application/json');
+  const list = [], it = folder.getFiles();
+  while (it.hasNext()) { const x = it.next(); if (/^backup-\\d{4}-\\d\\d-\\d\\d\\.json$/.test(x.getName())) list.push(x); }
+  list.sort(function (a, b) { return b.getName().localeCompare(a.getName()); });
+  list.slice(KEEP).forEach(function (x) { x.setTrashed(true); });
+}
+`;
+}
+async function gas(body, cfg = S.gas) {
+  let r;
+  try { r = await fetch(cfg.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, secret: cfg.secret }), redirect: 'follow' }); }
+  catch { throw new Error('gasnet'); }
+  if (!r.ok) throw new Error('Apps Script ' + r.status);
+  let j; try { j = await r.json(); } catch { throw new Error('gasfmt'); }
+  if (!j.ok) throw new Error(j.error || 'gas');
+  return j;
+}
+async function decodeRemote(text) { if (!text) return []; const j = JSON.parse(text); if (j.kid !== S.kidHex) throw new Error('kid'); return (await dec(j.data)).map(norm); }
+async function mergeIn(remote, missing) {
+  const rmap = new Map(remote.map(c => [c.id, c])), ids = new Set([...rmap.keys(), ...S.cs.keys()]);
+  const localChanged = [], merged = []; let needUpload = missing;
+  for (const id of ids) {
+    const l = S.cs.get(id), r = rmap.get(id), m = merge(l, r);
+    merged.push(m);
+    if (!l || compare(m, l) !== 'same') localChanged.push(m);
+    if (!r || compare(m, r) !== 'same') needUpload = true;
+  }
+  if (localChanged.length) { localChanged.forEach(c => S.cs.set(c.id, c)); await store.putMany(localChanged); }
+  return { merged, localChanged, needUpload };
+}
+async function syncGas() {
+  for (let i = 0; i < 3; i++) {
+    const g = await gas({ action: 'get' });
+    const m = await mergeIn(await decodeRemote(g.content), !g.content);
+    if (!m.needUpload) return m.localChanged.length;
+    try { await gas({ action: 'put', content: await fileContent(m.merged), base: g.modified }); return m.localChanged.length; }
+    catch (e) { if (e.message !== 'conflict') throw e; }
+  }
+  throw new Error('conflict');
+}
+async function syncDrive() {
+  const folder = await Drive.folder();
+  const files = await Drive.find(`'${folder}' in parents and trashed=false`);
+  const main = files.find(f => f.name === DATA);
+  const m = await mergeIn(main ? await decodeRemote(await Drive.read(main.id)) : [], !main);
+  let content = null;
+  if (m.needUpload) { content = await fileContent(m.merged); main ? await Drive.update(main.id, content) : await Drive.create(DATA, folder, content); }
+  const bname = `backup-${today()}.json`;
+  if (!files.some(f => f.name === bname)) {
+    await Drive.create(bname, folder, content || await fileContent(m.merged));
+    const backups = files.filter(f => /^backup-\d{4}-\d\d-\d\d\.json$/.test(f.name)).sort((a, b) => b.name.localeCompare(a.name));
+    for (const old of backups.slice(KEEP_BACKUPS - 1)) await Drive.remove(old.id).catch(() => { });
+  }
+  return m.localChanged.length;
+}
+const syncErrMsg = e => ({ locked: 'محاولات خاطئة كثيرة، الخادم مقفل 15 دقيقة', kid: 'كلمة سر هذا الهاتف تختلف عن كلمة سر البيانات في Drive', secret: 'الرمز السري لا يطابق كود Apps Script — انسخ الكود من جديد', gasfmt: 'الرابط ليس رابط Apps Script صحيحاً (يجب أن ينتهي بـ /exec، والوصول: Anyone)', gasnet: 'تعذر الوصول إلى Apps Script — تحقق من الإنترنت والرابط', conflict: 'تعارض متكرر، أعد المحاولة' }[e.message] || e.message);
 function sync(interactive) {
   if (syncing) return syncing;
   syncing = (async () => {
-    if (!S.clientId) return setSync('off');
+    if (!linked()) return setSync('off');
     if (!navigator.onLine) return setSync('offline');
-    try { if (!await Drive.auth(interactive)) return setSync('need-auth'); }
-    catch (e) { setSync('err', authMsg(e)); throw e; }
+    if (!S.gas) {
+      try { if (!await Drive.auth(interactive)) return setSync('need-auth'); }
+      catch (e) { setSync('err', authMsg(e)); throw e; }
+    }
     setSync('busy');
     try {
-      const folder = await Drive.folder();
-      const files = await Drive.find(`'${folder}' in parents and trashed=false`);
-      const main = files.find(f => f.name === DATA);
-      let remote = [];
-      if (main) {
-        const j = JSON.parse(await Drive.read(main.id));
-        if (j.kid !== S.kidHex) throw new Error('kid');
-        remote = (await dec(j.data)).map(norm);
-      }
-      const rmap = new Map(remote.map(c => [c.id, c])), ids = new Set([...rmap.keys(), ...S.cs.keys()]);
-      const localChanged = []; let needUpload = !main;
-      const merged = [];
-      for (const id of ids) {
-        const l = S.cs.get(id), r = rmap.get(id), m = merge(l, r);
-        merged.push(m);
-        if (!l || compare(m, l) !== 'same') localChanged.push(m);
-        if (!r || compare(m, r) !== 'same') needUpload = true;
-      }
-      if (localChanged.length) { localChanged.forEach(c => S.cs.set(c.id, c)); await store.putMany(localChanged); }
-      let content = null;
-      if (needUpload) { content = await fileContent(merged); main ? await Drive.update(main.id, content) : await Drive.create(DATA, folder, content); }
-      const bname = `backup-${today()}.json`;
-      if (!files.some(f => f.name === bname)) {
-        await Drive.create(bname, folder, content || await fileContent(merged));
-        const backups = files.filter(f => /^backup-\d{4}-\d\d-\d\d\.json$/.test(f.name)).map(f => f.name === bname ? null : f).filter(Boolean).sort((a, b) => b.name.localeCompare(a.name));
-        for (const old of backups.slice(KEEP_BACKUPS - 1)) await Drive.remove(old.id).catch(() => { });
-      }
+      const changed = S.gas ? await syncGas() : await syncDrive();
       S.lastSync = Date.now(); await meta.set('lastSync', S.lastSync); await meta.set('dirty', false);
       setSync('ok');
-      if (localChanged.length) { if (current === 'list') renderList(); if (current === 'cust') renderCust(); }
+      if (changed) { if (current === 'list') renderList(); if (current === 'cust') renderCust(); }
     } catch (e) {
-      if (e.message === 'auth') { setSync('need-auth'); }
-      else { setSync('err', e.message === 'kid' ? 'كلمة سر هذا الهاتف تختلف عن كلمة سر البيانات في Drive' : e.message); }
+      if (e.message === 'auth') setSync('need-auth'); else setSync('err', syncErrMsg(e));
       throw e;
     }
   })().finally(() => { syncing = null; });
   return syncing;
 }
-function authMsg(e) { return { noclient: 'لم يتم إدخال Client ID', gis: 'تعذر تحميل خدمة Google (تحقق من الإنترنت)', popup_failed_to_open: 'المتصفح منع نافذة Google', access_denied: 'تم رفض الإذن' }[e.message] || e.message; }
+function authMsg(e) { return { noclient: 'لم يتم إدخال Client ID', access_denied: 'تم رفض الإذن' }[e.message] || e.message; }
 window.addEventListener('online', () => sync(false).catch(() => { }));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.key) sync(false).catch(() => { }); });
-setInterval(() => { if (document.visibilityState === 'visible' && S.key && Drive.valid()) sync(false).catch(() => { }); }, 5 * 60e3);
+setInterval(() => { if (document.visibilityState === 'visible' && S.key && canAuto()) sync(false).catch(() => { }); }, 5 * 60e3);
 $('#syncBtn').onclick = async () => {
-  if (!S.clientId) { renderSettings(); return go('set'); }
+  if (!linked()) { renderSettings(); return go('set'); }
   try { await sync(true); toast(S.syncState === 'ok' ? 'تمت المزامنة ✓' : S.syncState === 'offline' ? 'لا يوجد اتصال بالإنترنت' : 'لم تكتمل المزامنة'); } catch (e) { toast('تعذرت المزامنة'); }
 };
 
 /* ---------- settings ---------- */
+async function gasSecret() {
+  const s = await meta.get('gasSecret2'); if (s) return s;
+  return new Promise(res => sheet(`<h3>كلمة سر المحل</h3><p class="muted">اكتب كلمة سر المحل لإنشاء الرمز السري لخادم Apps Script.</p><input id="gp" type="password" autocomplete="current-password"><div class="row"><button class="btn dark" data-ok>متابعة</button><button class="btn" data-x>إلغاء</button></div>`, (el, close) => {
+    el.querySelector('[data-x]').onclick = () => { close(); res(null); };
+    el.querySelector('[data-ok]').onclick = async () => {
+      const b = el.querySelector('[data-ok]'); b.disabled = true; b.textContent = '…';
+      const d = await deriveKey(el.querySelector('#gp').value);
+      if (hex(d.kid) !== S.kidHex) { b.disabled = false; b.textContent = 'متابعة'; return toast('كلمة السر غير صحيحة'); }
+      await meta.set('gasSecret2', d.gs); close(); res(d.gs);
+    };
+  }));
+}
 function renderSettings() {
   const st = { ok: 'متصل ✓', busy: 'جاري المزامنة…', 'need-auth': 'يحتاج إعادة الاتصال', offline: 'بدون إنترنت', err: 'خطأ: ' + S.syncErr, off: 'غير مفعّل' }[S.syncState] || S.syncState;
+  const gasBlock = S.gas ? `<p style="margin:0 0 6px">متصل عبر <b>Apps Script</b> — بدون تسجيل دخول.</p>
+    <div class="row"><button class="btn dark" id="syncNow">مزامنة الآن</button><button class="btn" id="pair">ربط هاتف آخر</button></div>
+    <details style="margin-top:10px"><summary class="muted">تغيير الرابط أو إلغاء الربط</summary>
+      <label for="gasUrl">رابط Apps Script</label><input id="gasUrl" dir="ltr" value="${esc(S.gas.url)}" autocomplete="off">
+      <div class="row"><button class="btn" id="gasSave">حفظ وتجربة</button><button class="btn red" id="gasOff">إلغاء الربط</button></div></details>`
+    : `<p style="margin:0">الربط الدائم مع Drive عبر Apps Script (مرة واحدة، 5 دقائق):</p>
+    <ol style="padding-inline-start:20px;margin:8px 0;line-height:1.7">
+      <li>اضغط «نسخ الكود».</li>
+      <li>افتح <b dir="ltr">script.google.com</b> بحساب المحل ← <b>Nouveau projet</b> ← امسح كل شيء والصق الكود ← حفظ.</li>
+      <li><b>Déployer ← Nouveau déploiement</b> ← النوع: <b>Application Web</b> ← Exécuter en tant que: <b>Moi</b> ← Accès: <b>Tout le monde</b> ← Déployer ← وافق على الأذونات.</li>
+      <li>انسخ <b>URL de l'application Web</b> (ينتهي بـ <span dir="ltr">/exec</span>) والصقه هنا.</li>
+    </ol>
+    <div class="row"><button class="btn" id="copyCode">نسخ الكود</button><button class="btn" id="showCode">عرض الكود</button></div>
+    <label for="gasUrl">رابط Apps Script</label><input id="gasUrl" dir="ltr" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
+    <div class="row"><button class="btn dark" id="gasSave">حفظ وتجربة</button></div>
+    <p class="muted">هاتف ثانوي؟ لا تنسخ أي شيء: في الهاتف الرئيسي اضغط «ربط هاتف آخر»، ثم هنا اضغط «مسح QR» وامسح الرمز.</p>`;
   $('#v-set').innerHTML = `<h2>الإعدادات</h2>
   <h3>نوع هذا الهاتف</h3><div class="card"><div class="seg" id="roleSeg"><button data-r="main" class="${S.role === 'main' ? 'on' : ''}">الهاتف الرئيسي<small>كل العمليات مسموحة</small></button><button data-r="sec" class="${S.role !== 'main' ? 'on' : ''}">هاتف ثانوي<small>العمليات الحساسة بعد المزامنة</small></button></div></div>
-  <h3>Google Drive</h3><div class="card">
-    <p style="margin:0 0 6px">الحالة: <b>${esc(st)}</b></p>
-    <p class="muted" style="margin:0">آخر مزامنة: ${S.lastSync ? fdate(S.lastSync) + ' ' + ftime(S.lastSync) : '—'}</p>
-    <label for="cid">Client ID</label><input id="cid" dir="ltr" value="${esc(S.clientId)}" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off">
-    <div class="row"><button class="btn dark" id="cidSave">حفظ والاتصال</button><button class="btn" id="syncNow">مزامنة الآن</button></div>
-    <p class="muted">البيانات تُحفظ مشفّرة في مجلد «${FOLDER}» داخل Drive، مع نسخة يومية لآخر ${KEEP_BACKUPS} يوماً. يجب أن يُضاف عنوان هذا الموقع (<span dir="ltr">${esc(location.origin)}</span>) في Authorized JavaScript origins.</p>
+  <h3>المزامنة مع Google Drive</h3><div class="card">
+    <p style="margin:0 0 4px">الحالة: <b>${esc(st)}</b></p>
+    <p class="muted" style="margin:0 0 8px">آخر مزامنة: ${S.lastSync ? fdate(S.lastSync) + ' ' + ftime(S.lastSync) : '—'}</p>
+    ${gasBlock}
+    ${S.gas ? '' : `<details style="margin-top:12px"><summary class="muted">الطريقة القديمة (Client ID — تحتاج تسجيل الدخول كل ساعة)</summary>
+      <label for="cid">Client ID</label><input id="cid" dir="ltr" value="${esc(S.clientId)}" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off">
+      <div class="row"><button class="btn" id="cidSave">حفظ والاتصال</button><button class="btn" id="syncNow">مزامنة الآن</button></div></details>`}
+    <p class="muted">البيانات تُحفظ مشفّرة في مجلد «${FOLDER}» داخل Drive، مع نسخة يومية لآخر ${KEEP_BACKUPS} يوماً.</p>
   </div>
+  ${S.gas && !CFG.gasUrl ? `<h3>قفل التطبيق ⚠</h3><div class="card" style="border-color:var(--amber)"><p style="margin:0">التطبيق ما زال مفتوحاً: أي شخص يفتح الموقع يستطيع تفعيله. لقفله، افتح ملف <b dir="ltr">config.js</b> في GitHub ← ✏️ ← امسح ما فيه والصق هذا ← Commit changes:</p><textarea readonly rows="3" dir="ltr" style="font:12px ui-monospace,monospace;margin-top:8px">${esc(cfgText())}</textarea><div class="row"><button class="btn dark" id="copyCfg">نسخ</button></div></div>` : ''}
   <h3>كلمة سر المحل</h3><div class="card"><p style="margin:0">بصمة كلمة السر: <span class="fp">${S.kidHex}</span></p><p class="muted">يجب أن تكون نفس البصمة على الهاتفين. إن اختلفت، فكلمة السر ليست نفسها.</p></div>
   <h3>نسخة احتياطية يدوية</h3><div class="card"><div class="row" style="margin-top:0"><button class="btn" id="exp">تصدير ملف</button><button class="btn" id="imp">استيراد ملف</button></div><input type="file" id="impF" accept=".json,application/json" hidden><p class="muted">ملف مشفّر بكلمة سر المحل. الاستيراد يدمج البيانات ولا يحذف شيئاً.</p><p class="muted" id="persist"></p></div>
   <h3>هذا الهاتف</h3><div class="card"><label for="dev">اسم الهاتف</label><input id="dev" value="${esc(S.device)}" maxlength="30"><p class="muted">عدد الملفات: ${[...S.cs.values()].filter(c => !c.del).length}</p><button class="btn red wide" id="reset">مسح بيانات هذا الهاتف</button></div>
   <div class="row"><button class="btn wide" id="setBack">رجوع</button></div>`;
   navigator.storage?.persisted?.().then(p => { const e = $('#persist'); if (e) e.textContent = p ? 'التخزين الدائم مفعّل ✓ (المتصفح لن يحذف البيانات تلقائياً)' : 'التخزين الدائم غير مفعّل — ثبّت التطبيق على الشاشة الرئيسية لتفعيله.'; });
 }
+async function copyText(t) { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } }
+function showCodeSheet(code) {
+  sheet(`<h3>كود Apps Script</h3><p class="muted">انسخ كل النص والصقه في script.google.com. لا تشاركه مع أحد.</p><textarea id="gsCode" rows="12" dir="ltr" readonly style="font:12px/1.4 ui-monospace,monospace">${esc(code)}</textarea><div class="row"><button class="btn dark" data-c>نسخ</button><button class="btn" data-x>إغلاق</button></div>`, (el, close) => {
+    el.querySelector('[data-x]').onclick = close;
+    el.querySelector('[data-c]').onclick = async () => { const ta = el.querySelector('#gsCode'); ta.select(); if (await copyText(code)) toast('تم نسخ الكود ✓'); else toast('حدّد النص وانسخه يدوياً'); };
+  });
+}
+const cfgText = () => `window.SHOP_CONFIG = {\n  gasUrl: '${S.gas ? S.gas.url : ''}'\n};\n`;
+async function saveGas(url, secret) {
+  url = url.trim();
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) { toast('الرابط يجب أن يبدأ بـ https://script.google.com/macros/s/ وينتهي بـ /exec'); return false; }
+  const cfg = { url, secret };
+  try { await gas({ action: 'ping' }, cfg); }
+  catch (e) { info('تعذر الاتصال بـ Apps Script', esc(syncErrMsg(e))); return false; }
+  S.gas = cfg; await meta.set('gas', cfg);
+  sync(false).then(() => toast('تم الربط والمزامنة ✓')).catch(() => { });
+  return true;
+}
+async function pairDialog() {
+  const url = baseURL() + '#l=' + await enc({ u: S.gas.url, s: S.gas.secret });
+  sheet(`<h3>ربط هاتف آخر</h3><p>في الهاتف الثانوي (بعد إعداده بنفس كلمة السر): اضغط <b>مسح QR</b> ووجّه الكاميرا نحو هذا الرمز.</p><div class="qrshow" id="pq"></div><p class="muted">الرمز مشفّر بكلمة سر المحل، ولا يعمل إلا على هاتف يعرفها.</p><div class="row"><button class="btn dark" data-x>إغلاق</button></div>`, (el, close) => { el.querySelector('#pq').appendChild(qrCanvas(url, 600)); el.querySelector('[data-x]').onclick = close; });
+}
 $('#v-set').addEventListener('click', async e => {
   const t = e.target.closest('button'); if (!t) return;
   if (t.dataset.r) { if (t.dataset.r === 'main' && S.role !== 'main' && !await ask('الهاتف الرئيسي', 'اجعل هاتفاً واحداً فقط رئيسياً. هل هذا هو الهاتف الرئيسي للمحل؟', 'نعم')) return; S.role = t.dataset.r; await meta.set('role', S.role); renderSettings(); }
+  else if (t.id === 'copyCode' || t.id === 'showCode') { const sec = await gasSecret(); if (!sec) return; const code = codeGS(sec); if (t.id === 'copyCode' && await copyText(code)) toast('تم نسخ الكود ✓ — الصقه في script.google.com'); else showCodeSheet(code); }
+  else if (t.id === 'gasSave') { const sec = await gasSecret(); if (sec && await saveGas($('#gasUrl').value, sec)) renderSettings(); }
+  else if (t.id === 'copyCfg') { if (await copyText(cfgText())) toast('تم النسخ ✓'); else showCodeSheet(cfgText()); }
+  else if (t.id === 'gasOff') { if (await ask('إلغاء الربط', 'سيتوقف هذا الهاتف عن المزامنة مع Drive. البيانات تبقى في الهاتف وفي Drive.', 'إلغاء الربط', true)) { S.gas = null; await meta.del('gas'); setSync('off'); renderSettings(); } }
+  else if (t.id === 'pair') pairDialog();
   else if (t.id === 'cidSave') { const v = $('#cid').value.trim(); if (v && !/\.apps\.googleusercontent\.com$/.test(v)) return toast('الـ Client ID يجب أن ينتهي بـ .apps.googleusercontent.com'); S.clientId = v; await meta.set('clientId', v); if (v) sync(true).then(() => toast('تم الاتصال والمزامنة ✓')).catch(() => { }); else setSync('off'); }
   else if (t.id === 'syncNow') sync(true).then(() => toast('تمت المزامنة ✓')).catch(() => { });
   else if (t.id === 'exp') { const f = new File([await fileContent([...S.cs.values()])], `bijouterie-backup-${today()}.json`, { type: 'application/json' }); download(f); }
   else if (t.id === 'imp') $('#impF').click();
-  else if (t.id === 'reset') { if (await ask('مسح بيانات هذا الهاتف', 'سيُحذف كل شيء من هذا الهاتف فقط (الزبائن وكلمة السر والإعدادات). تأكد أن المزامنة مع Drive تمت قبل ذلك.', 'مسح', true)) { await store.clear(); for (const k of ['key', 'kid', 'role', 'clientId', 'lastSync', 'gFolder', 'gtok', 'gConnected', 'dirty', 'device']) await meta.del(k); location.reload(); } }
+  else if (t.id === 'reset') { if (await ask('مسح بيانات هذا الهاتف', 'سيُحذف كل شيء من هذا الهاتف فقط (الزبائن وكلمة السر والإعدادات). تأكد أن المزامنة مع Drive تمت قبل ذلك.', 'مسح', true)) { await store.clear(); for (const k of ['key', 'kid', 'role', 'clientId', 'lastSync', 'gFolder', 'gtok', 'gConnected', 'dirty', 'device', 'gas', 'gasSecret', 'gasSecret2']) await meta.del(k); location.reload(); } }
   else if (t.id === 'setBack') back();
 });
 $('#v-set').addEventListener('change', async e => {
@@ -690,31 +838,39 @@ $('#newBtn').onclick = renderNew;
 /* ---------- setup ---------- */
 function renderSetup() {
   let role = 'main';
+  const locked = !!CFG.gasUrl;
+  const mainNote = locked ? 'اكتب كلمة سر المحل. يتحقق منها خادم المحل، ثم تُجلب كل البيانات من Drive.' : 'كلمة السر تشفّر الأكواد والنسخ الاحتياطية. <b>إذا نُسيت فلا يمكن استرجاع البيانات</b>، فاكتبها في ورقة واحفظها في مكان آمن.';
   $('#v-setup').innerHTML = `<div class="rcpt" style="margin-bottom:12px">${headHTML()}</div>
-  <div class="card"><h2 style="margin-top:0">إعداد التطبيق</h2>
-  <p class="muted" style="margin-top:0">مرة واحدة فقط على هذا الهاتف.</p>
+  <div class="card"><h2 style="margin-top:0">${locked ? 'تفعيل التطبيق' : 'إعداد التطبيق'}</h2>
+  <p class="muted" style="margin-top:0">${locked ? 'هذا التطبيق خاص بمحل مجوهرات عبد الحنين، ولا يعمل إلا بكلمة سر المحل.' : 'مرة واحدة فقط على هذا الهاتف.'}</p>
   <label>نوع هذا الهاتف</label>
-  <div class="seg" id="sRole"><button data-r="main" class="on">الهاتف الرئيسي<small>أول هاتف في المحل</small></button><button data-r="sec">هاتف ثانوي<small>هاتف إضافي</small></button></div>
-  <label for="pw1">كلمة سر المحل</label><input id="pw1" type="password" autocomplete="new-password" placeholder="8 أحرف على الأقل">
-  <div id="pw2w"><label for="pw2">تأكيد كلمة السر</label><input id="pw2" type="password" autocomplete="new-password"></div>
-  <p class="muted" id="sNote">كلمة السر تشفّر الأكواد والنسخ الاحتياطية. <b>إذا نُسيت فلا يمكن استرجاع البيانات</b>، فاكتبها في ورقة واحفظها في مكان آمن.</p>
+  <div class="seg" id="sRole"><button data-r="main" class="on">الهاتف الرئيسي<small>${locked ? 'هاتف صاحب المحل' : 'أول هاتف في المحل'}</small></button><button data-r="sec">هاتف ثانوي<small>هاتف إضافي</small></button></div>
+  <label for="pw1">كلمة سر المحل</label><input id="pw1" type="password" autocomplete="${locked ? 'current-password' : 'new-password'}" placeholder="8 أحرف على الأقل">
+  <div id="pw2w" ${locked ? 'hidden' : ''}><label for="pw2">تأكيد كلمة السر</label><input id="pw2" type="password" autocomplete="new-password"></div>
+  <p class="muted" id="sNote">${mainNote}</p>
   <label for="sdev">اسم هذا الهاتف</label><input id="sdev" placeholder="هاتف المحل" maxlength="30">
-  <label for="scid">Google Client ID (يمكن إضافته لاحقاً)</label><input id="scid" dir="ltr" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off">
-  <div class="row"><button class="btn pri gold wide" id="sGo">بدء الاستعمال</button></div></div>`;
+  <div class="row"><button class="btn pri gold wide" id="sGo">${locked ? 'تفعيل' : 'بدء الاستعمال'}</button></div></div>`;
   const el = $('#v-setup');
-  el.querySelector('#sRole').onclick = e => { const b = e.target.closest('button'); if (!b) return; role = b.dataset.r; el.querySelectorAll('#sRole button').forEach(x => x.classList.toggle('on', x === b)); el.querySelector('#pw2w').style.display = role === 'main' ? '' : 'none'; el.querySelector('#sNote').innerHTML = role === 'main' ? 'كلمة السر تشفّر الأكواد والنسخ الاحتياطية. <b>إذا نُسيت فلا يمكن استرجاع البيانات</b>، فاكتبها في ورقة واحفظها في مكان آمن.' : 'اكتب نفس كلمة سر الهاتف الرئيسي، ثم تأكد أن «بصمة كلمة السر» في الإعدادات هي نفسها على الهاتفين.'; };
+  el.querySelector('#sRole').onclick = e => { const b = e.target.closest('button'); if (!b) return; role = b.dataset.r; el.querySelectorAll('#sRole button').forEach(x => x.classList.toggle('on', x === b)); if (!locked) el.querySelector('#pw2w').hidden = role !== 'main'; el.querySelector('#sNote').innerHTML = role === 'main' || locked ? mainNote : 'اكتب نفس كلمة سر الهاتف الرئيسي، ثم تأكد أن «بصمة كلمة السر» في الإعدادات هي نفسها على الهاتفين.'; };
   el.querySelector('#sGo').onclick = async () => {
-    const p1 = el.querySelector('#pw1').value, p2 = el.querySelector('#pw2').value, cid = el.querySelector('#scid').value.trim();
+    const p1 = el.querySelector('#pw1').value, p2 = el.querySelector('#pw2').value;
     if (p1.length < 8) return toast('كلمة السر قصيرة (8 أحرف على الأقل)');
-    if (role === 'main' && p1 !== p2) return toast('كلمتا السر غير متطابقتين');
-    if (cid && !/\.apps\.googleusercontent\.com$/.test(cid)) return toast('Client ID غير صحيح');
-    const b = el.querySelector('#sGo'); b.disabled = true; b.textContent = 'جاري التجهيز…';
-    const { key, kid } = await deriveKey(p1);
-    await meta.set('key', key); await meta.set('kid', kid); await meta.set('role', role); await meta.set('device', el.querySelector('#sdev').value.trim() || (role === 'main' ? 'الهاتف الرئيسي' : 'هاتف ثانوي'));
-    if (cid) await meta.set('clientId', cid);
+    if (!locked && role === 'main' && p1 !== p2) return toast('كلمتا السر غير متطابقتين');
+    const b = el.querySelector('#sGo'); b.disabled = true; b.textContent = locked ? 'جاري التحقق…' : 'جاري التجهيز…';
+    const { key, kid, gs } = await deriveKey(p1);
+    if (locked) {
+      try { await gas({ action: 'ping' }, { url: CFG.gasUrl, secret: gs }); }
+      catch (e) {
+        b.disabled = false; b.textContent = 'تفعيل';
+        return info('لم يتم التفعيل', { secret: 'كلمة السر غير صحيحة.', locked: 'محاولات خاطئة كثيرة. حاول بعد 15 دقيقة.', gasnet: 'التفعيل يحتاج اتصالاً بالإنترنت.' }[e.message] || esc(syncErrMsg(e)));
+      }
+      await meta.set('gas', { url: CFG.gasUrl, secret: gs });
+    }
+    await meta.set('key', key); await meta.set('kid', kid); await meta.set('gasSecret2', gs); await meta.set('role', role); await meta.set('device', el.querySelector('#sdev').value.trim() || (role === 'main' ? 'الهاتف الرئيسي' : 'هاتف ثانوي'));
     try { await navigator.storage?.persist?.(); } catch { }
     await boot();
-    info('تم الإعداد ✓', `بصمة كلمة السر: <span class="fp">${hex(kid)}</span><br><br>${role === 'main' ? 'اكتب كلمة السر وهذه البصمة في ورقة واحفظها في المحل.' : 'قارن هذه البصمة مع الهاتف الرئيسي (الإعدادات ← كلمة سر المحل).'}${cid ? '<br><br>اضغط زر المزامنة أعلى الشاشة للاتصال بـ Google Drive.' : ''}`);
+    if (locked) toast('تم التفعيل ✓ جاري جلب البيانات…', 3500);
+    else info('تم الإعداد ✓', `بصمة كلمة السر: <span class="fp">${hex(kid)}</span><br><br>${role === 'main' ? 'اكتب كلمة السر وهذه البصمة في ورقة واحفظها في المحل.' : 'قارن هذه البصمة مع الهاتف الرئيسي (الإعدادات ← كلمة سر المحل).'}<br><br>للمزامنة مع Drive: الإعدادات ⚙ ← المزامنة مع Google Drive.`);
   };
 }
 
@@ -734,7 +890,7 @@ function renderLanding() {
 /* ---------- boot ---------- */
 async function boot() {
   S.key = await meta.get('key'); const kid = await meta.get('kid');
-  const hashCode = location.hash.startsWith('#c=') ? location.hash : '';
+  const hashCode = /^#[cl]=/.test(location.hash) ? location.hash : '';
   let authMsgAfter = '';
   if (/[#&](access_token|error)=/.test(location.hash) && !hashCode) {
     const h = new URLSearchParams(location.hash.slice(1)), st = await meta.get('oauthState');
@@ -746,16 +902,16 @@ async function boot() {
   }
   if (!S.key || !kid) { if (hashCode) { renderLanding(); show('landing'); } else { renderSetup(); show('setup'); } return; }
   S.kid = kid; S.kidHex = hex(kid);
-  S.role = await meta.get('role') || 'main'; S.clientId = await meta.get('clientId') || ''; S.lastSync = await meta.get('lastSync') || 0;
+  S.role = await meta.get('role') || 'main'; S.clientId = await meta.get('clientId') || ''; S.gas = await meta.get('gas') || null; if (CFG.gasUrl && S.gas && S.gas.url !== CFG.gasUrl) S.gas = { ...S.gas, url: CFG.gasUrl }; S.lastSync = await meta.get('lastSync') || 0;
   S.gFolder = await meta.get('gFolder') || ''; S.gConnected = !!await meta.get('gConnected'); S.device = await meta.get('device') || '';
   const gt = await meta.get('gtok'); if (gt && gt.e > Date.now() + 60e3) { Drive.tok = gt.t; Drive.exp = gt.e; }
   S.cs = new Map((await store.all()).map(c => [c.id, norm(c)]));
   history.replaceState({ v: 'list' }, '', baseURL());
   renderList(); show('list');
-  setSync(S.clientId ? (Drive.valid() ? 'ok' : 'need-auth') : 'off');
+  setSync(!linked() ? 'off' : canAuto() ? 'ok' : 'need-auth');
   if (hashCode) handleCode(hashCode);
   if (authMsgAfter) toast(authMsgAfter, 4000);
-  if (Drive.valid()) sync(false).then(() => { if (S.syncState === 'ok') toast('تم الاتصال بـ Google Drive والمزامنة ✓'); }).catch(() => { });
+  if (canAuto()) sync(false).catch(() => { });
 }
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
 window.__app = { S, enc, dec, merge, compare, calc, receiptPDF, handleCode, norm, pack };
