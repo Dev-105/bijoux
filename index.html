@@ -14,6 +14,7 @@
 <style>
 :root{--gold1:#fbefc0;--gold2:#e6c873;--gold3:#c99a3c;--gold4:#8a6418;--ink:#2a1f0e;--muted:#7a6a4d;--line:#d9c48e;--paper:#fffdf7;--bg:#f4ecd8;--red:#b3261e;--green:#2e7d32;--blue:#1d5fa8;--amber:#a26400;color-scheme:light}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
 html,body{margin:0}
 body{background:var(--bg);color:var(--ink);font:16px/1.5 Tajawal,"Noto Naskh Arabic",system-ui,sans-serif;min-height:100vh;padding-bottom:calc(96px + env(safe-area-inset-bottom));overflow-x:clip}
 button,input,textarea,select{font:inherit;color:inherit}
@@ -31,10 +32,28 @@ main{max-width:760px;margin:0 auto;padding:14px}
 .view{display:none}.view.on{display:block}
 h2{font-size:22px;margin:6px 0 12px}
 .card{background:var(--paper);border:1.5px solid var(--line);border-radius:16px;padding:14px;box-shadow:0 1px 0 #fff inset,0 2px 8px #6b4a1214}
-.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
+.stats{display:grid;grid-template-columns:1fr 1.25fr .85fr;gap:8px;margin-bottom:12px}
 .stat{padding:12px 14px;border-radius:14px;border:1.5px solid var(--gold3)}
 .stat span{display:block;font-size:13px;color:#4a3610}
-.stat b{font-size:22px;white-space:nowrap}
+.stat b{font-size:20px;white-space:nowrap}
+.late-box{background:#fff;font:inherit;text-align:start;cursor:pointer;border-color:var(--line)}
+.late-box.alert{background:#fdecea;border-color:#e59a94}.late-box.alert b,.late-box.alert span{color:#8c1d18}
+.tag.late{background:#fdecea;color:#8c1d18}
+.seg4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.seg4 button{min-height:44px;border-radius:12px;border:1.5px solid var(--line);background:#fff;font-weight:700;cursor:pointer}
+.seg4 button.on{border-color:var(--gold4);background:#fbf1d2;box-shadow:0 0 0 2px var(--gold3) inset}
+.pp{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.pv{position:relative;display:inline-block}
+.pv img{width:72px;height:72px;object-fit:cover;border-radius:10px;border:1.5px solid var(--line);display:block}
+.pv .x{position:absolute;top:-8px;inset-inline-end:-8px;width:28px;height:28px;border-radius:50%;border:0;background:var(--red);color:#fff;font-size:18px;line-height:1;cursor:pointer}
+.prod{display:flex;align-items:center;gap:12px;width:100%;border:1.5px solid var(--line);background:#fff;border-radius:12px;padding:6px;margin-bottom:8px;cursor:pointer;font:inherit;color:var(--muted)}
+.prod img{width:84px;height:84px;object-fit:cover;border-radius:8px}
+.kind{display:block;font-size:11px;font-weight:800;border-radius:99px;padding:0 6px;margin:0 auto 2px;width:max-content}
+.k-gold{background:#fbefc0;color:#7a5a10}.k-silver{background:#e9edf1;color:#46525e}.k-item{background:#efe6f7;color:#5b3d7a}
+.nophoto{font-size:12px;color:var(--muted)}
+.tgl{display:flex;align-items:center;gap:10px;margin:10px 0;font-weight:700;color:var(--ink);font-size:15px;cursor:pointer}
+.tgl input{width:22px;height:22px;accent-color:var(--gold4)}
+@media(max-width:400px){.stats{grid-template-columns:1fr 1fr}.late-box{grid-column:1/-1}}
 .search{display:flex;gap:8px;margin-bottom:10px}
 .search input{flex:1}
 input,textarea,select{width:100%;font-size:16px;padding:12px 14px;border:1.5px solid var(--line);border-radius:12px;background:#fff;outline:none}
@@ -126,6 +145,12 @@ table.pay{width:100%;border-collapse:separate;border-spacing:0;border:1.5px soli
 .set .card{margin-bottom:10px}
 .muted{color:var(--muted);font-size:14px}
 .fp{font:800 22px/1 ui-monospace,monospace;letter-spacing:3px;direction:ltr;display:inline-block}
+.lock{position:fixed;inset:0;z-index:40;display:grid;place-items:center;background:linear-gradient(160deg,var(--gold1),var(--gold2) 45%,var(--gold3));padding:24px}
+.lockin{text-align:center;display:grid;gap:12px;justify-items:center;max-width:320px}
+.lockin .ar{font:700 40px/1.1 "Aref Ruqaa",serif;color:#1d1203}
+.lockin svg{width:84px;height:84px;color:#3d2a08}
+.lockin p{margin:0;font-weight:700;color:#2a1a04}
+.lockin .btn{min-width:240px}
 .landing{max-width:480px;margin:6vh auto;padding:0 16px;text-align:center}
 .landing .rcpt{padding-bottom:16px}
 .landing p{padding:0 16px}
@@ -151,11 +176,13 @@ a{color:var(--blue)}
     <div class="stats">
       <div class="stat gold"><span>ملفات مفتوحة</span><b id="stOpen">0</b></div>
       <div class="stat gold"><span>مجموع الباقي</span><b id="stRem">0</b></div>
+      <button class="stat late-box" id="stLateBox"><span>متأخرون</span><b id="stLate">0</b></button>
     </div>
     <div class="search"><input id="q" type="search" placeholder="بحث بالاسم أو الهاتف…" autocomplete="off"></div>
     <div class="chips" id="filters">
       <button class="chip on" data-f="open">مفتوحة</button>
       <button class="chip" data-f="closed">مكتملة</button>
+      <button class="chip" data-f="late">⏰ متأخرة</button>
       <button class="chip" data-f="all">الكل</button>
     </div>
     <div class="list" id="list"></div>
@@ -173,6 +200,17 @@ a{color:var(--blue)}
   <section class="view" id="v-setup"></section>
   <section class="view" id="v-landing"></section>
 </main>
+
+<div id="lock" class="lock" hidden>
+  <div class="lockin">
+    <div class="ar">مجوهرات عبد الحنين</div>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M12 11v3M7.5 8.5a5.5 5.5 0 0 1 9 2.2M6 13c0-1 .1-2 .5-3M18 13.5c0 2.5-.5 4.6-1.5 6.5M9 21c-1-1.8-1.6-4-1.6-6.5a4.6 4.6 0 0 1 9.2 0M12 17.5c0 1.3-.3 2.5-.8 3.5"/></svg>
+    <p>التطبيق مقفل</p>
+    <button class="btn pri gold" id="lockBtn">فتح بالبصمة أو الوجه</button>
+    <p class="muted" id="lockMsg"></p>
+    <button class="btn" id="lockPw" style="border:0;background:none;text-decoration:underline">فتح بكلمة سر المحل</button>
+  </div>
+</div>
 
 <nav class="dock" id="dock">
   <button class="btn" id="newBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10" cy="8" r="4"/><path d="M2 21a8 8 0 0 1 13-6M19 14v7M15.5 17.5h7"/></svg>زبون جديد</button>

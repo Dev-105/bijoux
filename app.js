@@ -36,8 +36,8 @@ const S = { cs: new Map(), key: null, kid: null, kidHex: '', role: 'main', clien
 /* ---------- IndexedDB ---------- */
 let dbp;
 const db = () => dbp ??= new Promise((res, rej) => {
-  const r = indexedDB.open('bijouterie', 1);
-  r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('customers', { keyPath: 'id' }); d.createObjectStore('meta'); };
+  const r = indexedDB.open('bijouterie', 2);
+  r.onupgradeneeded = () => { const d = r.result; for (const [n, o] of [['customers', { keyPath: 'id' }], ['meta'], ['photos', { keyPath: 'id' }]]) if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, o); };
   r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
 });
 const tx = async (name, mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(name, mode), s = t.objectStore(name); let out; const r = fn(s); if (r && 'onsuccess' in r) r.onsuccess = () => out = r.result; t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); }); };
@@ -71,14 +71,18 @@ async function dec(str) {
 }
 
 /* ---------- records ---------- */
-// c = {id, f:{name,phone,desc,total}, fat, s:'open'|'closed', sat, del, dat, c:created, u:updated, p:[{id,at,a,t:'in'|'out',n,v,va,vr}]}
-const norm = c => ({ id: c.id, f: { name: '', phone: '', desc: '', total: 0, ...(c.f || {}) }, fat: c.fat || 0, s: c.s || 'open', sat: c.sat || 0, del: c.del || 0, dat: c.dat || 0, c: c.c || Date.now(), u: c.u || 0, p: (c.p || []).map(p => ({ id: p.id, at: p.at, a: +p.a || 0, t: p.t || 'in', n: p.n || '', v: p.v || 0, va: p.va || 0, vr: p.vr || '' })).sort((x, y) => x.at - y.at) });
-const pack = c => JSON.parse(JSON.stringify(c, (k, v) => (v === '' || (v === 0 && ['v', 'va', 'del', 'dat'].includes(k))) ? undefined : v));
+// c = {id, f:{name,phone,desc,total,every,photo}, fat, s, sat, del, dat, nd, ndt, c, u,
+//      p:[{id,at,a,t:'in'|'out',k:'cash'|'gold'|'silver'|'item',d,ph,n,v,va,vr}]}
+const KINDS = { cash: 'نقود', gold: 'ذهب', silver: 'فضة', item: 'أخرى' };
+const normP = p => ({ id: p.id, at: p.at, a: +p.a || 0, t: p.t || 'in', k: p.k || 'cash', d: p.d || '', ph: p.ph || '', n: p.n || '', v: p.v || 0, va: p.va || 0, vr: p.vr || '' });
+const norm = c => ({ id: c.id, f: { name: '', phone: '', desc: '', total: 0, every: 0, photo: '', ...(c.f || {}) }, fat: c.fat || 0, s: c.s || 'open', sat: c.sat || 0, del: c.del || 0, dat: c.dat || 0, nd: c.nd || 0, ndt: c.ndt || 0, c: c.c || Date.now(), u: c.u || 0, p: (c.p || []).map(normP).sort((x, y) => x.at - y.at) });
+const pack = c => JSON.parse(JSON.stringify(c, (k, v) => (v === '' || (v === 0 && ['v', 'va', 'del', 'dat', 'every', 'nd', 'ndt'].includes(k)) || (k === 'k' && v === 'cash')) ? undefined : v));
 function merge(a, b) {
   if (!a) return norm(b); if (!b) return a;
-  const r = norm(a);
+  const r = norm(a); b = norm(b);
   if (b.fat > r.fat) { r.f = { ...b.f }; r.fat = b.fat; }
   if (b.sat > r.sat) { r.s = b.s; r.sat = b.sat; }
+  if (b.ndt > r.ndt) { r.nd = b.nd; r.ndt = b.ndt; }
   if (b.del && !r.del) { r.del = 1; r.dat = b.dat; }
   const m = new Map(r.p.map(x => [x.id, x]));
   for (const x of b.p) { const y = m.get(x.id); if (!y) m.set(x.id, { ...x }); else if (x.v && !y.v) { y.v = 1; y.va = x.va; y.vr = x.vr; } }
@@ -87,23 +91,134 @@ function merge(a, b) {
   return r;
 }
 function hasExtra(x, y) {
-  if (x.fat > y.fat || x.sat > y.sat || (x.del && !y.del)) return true;
+  if (x.fat > y.fat || x.sat > y.sat || x.ndt > y.ndt || (x.del && !y.del)) return true;
   const ym = new Map(y.p.map(p => [p.id, p]));
   return x.p.some(p => { const q = ym.get(p.id); return !q || (p.v && !q.v); });
 }
 // how does the scanned code compare with what this phone knows
 function compare(local, other) { const l = hasExtra(local, other), o = hasExtra(other, local); return l && o ? 'diverged' : l ? 'older' : o ? 'newer' : 'same'; }
 function calc(c) {
-  let rem = +c.f.total || 0, paid = 0, i = 0; const rows = [];
-  for (const p of c.p) { if (!p.v) { if (p.t === 'out') { paid -= p.a; rem += p.a; } else { paid += p.a; rem -= p.a; } } rows.push({ p, rem, n: ++i }); }
+  const total = +c.f.total || 0;
+  let rem = total, paid = 0, i = 0; const rows = [];
+  for (const p of c.p) { if (!p.v) { if (p.t === 'out') { paid -= p.a; rem += p.a; } else { paid += p.a; rem -= p.a; } } rows.push({ p, rem, cum: paid, n: ++i }); }
   const active = c.p.filter(p => !p.v);
-  return { paid, rem, rows, count: c.p.length, last: active.length ? active[active.length - 1].at : c.c };
+  return { total, hasTotal: total > 0, paid, rem, rows, count: c.p.length, last: active.length ? active[active.length - 1].at : c.c };
+}
+const dayStart = (t = Date.now()) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+// days late (0 = not late)
+function lateDays(c) {
+  if (c.del || c.s !== 'open' || !c.nd) return 0;
+  const k = calc(c); if (k.hasTotal && k.rem <= 0.005) return 0;
+  const d = Math.floor((dayStart() - dayStart(c.nd)) / 864e5);
+  return d > 0 ? d : 0;
+}
+const toDateInput = t => { if (!t) return ''; const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const fromDateInput = s => { if (!s) return 0; const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d, 12).getTime(); };
+const plusDays = n => dayStart() + n * 864e5 + 12 * 36e5;
+function payLabel(p) {
+  if (p.t === 'out') return 'إرجاع';
+  if (p.k === 'cash') return '';
+  return KINDS[p.k] + (p.d ? ': ' + p.d : '');
 }
 
 async function save(c, quiet) {
   if (!quiet) c.u = Date.now();
   S.cs.set(c.id, c); await store.putMany([c]);
   if (!quiet) { await meta.set('dirty', true); scheduleSync(); }
+  checkLate();
+}
+
+/* ---------- photos: kept on the phone, uploaded once, fetched only when missing ---------- */
+const photoStore = { get: id => tx('photos', 'readonly', s => s.get(id)), put: r => tx('photos', 'readwrite', s => s.put(r)) };
+async function encBin(bytes) {
+  const iv = crypto.getRandomValues(new Uint8Array(12)), head = new Uint8Array([2, S.kid[0], S.kid[1]]);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: head }, S.key, bytes));
+  const out = new Uint8Array(15 + ct.length); out.set(head); out.set(iv, 3); out.set(ct, 15); return b64u(out);
+}
+async function decBin(str) {
+  const b = unb64u(str); if (b[0] !== 2 || b[1] !== S.kid[0] || b[2] !== S.kid[1]) throw new Error('kid');
+  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(3, 15), additionalData: b.subarray(0, 3) }, S.key, b.subarray(15)));
+}
+async function shrink(file, max = 1000) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const sc = Math.min(1, max / Math.max(bmp.width, bmp.height)), cv = document.createElement('canvas');
+  cv.width = Math.round(bmp.width * sc); cv.height = Math.round(bmp.height * sc);
+  cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+  return new Uint8Array(await (await new Promise(r => cv.toBlob(r, 'image/jpeg', .72))).arrayBuffer());
+}
+const Photos = {
+  urls: new Map(),
+  async add(file) {
+    const b = await shrink(file), id = uid();
+    await photoStore.put({ id, b, up: 0 });
+    const q = await meta.get('photoQueue') || []; q.push(id); await meta.set('photoQueue', q);
+    return id;
+  },
+  async bytes(id) {
+    if (!id) return null;
+    const r = await photoStore.get(id); if (r) return r.b;
+    if (!S.gas || !navigator.onLine) return null;
+    try { const j = await gas({ action: 'getPhoto', id }); if (!j.data) return null; const b = await decBin(j.data); await photoStore.put({ id, b, up: 1 }); return b; }
+    catch { return null; }
+  },
+  async url(id) {
+    if (this.urls.has(id)) return this.urls.get(id);
+    const b = await this.bytes(id); if (!b) return null;
+    const u = URL.createObjectURL(new Blob([b], { type: 'image/jpeg' })); this.urls.set(id, u); return u;
+  },
+  async upload(limit = 10) {
+    if (!S.gas) return;
+    const q = await meta.get('photoQueue') || []; if (!q.length) return;
+    const done = [];
+    for (const id of q.slice(0, limit)) {
+      const r = await photoStore.get(id); if (!r) { done.push(id); continue; }
+      try { await gas({ action: 'putPhoto', id, data: await encBin(r.b) }); r.up = 1; await photoStore.put(r); done.push(id); }
+      catch (e) { S.photoErr = e.message === 'action' ? 'كود Apps Script قديم: حدّثه لرفع الصور' : ''; break; }
+    }
+    await meta.set('photoQueue', (await meta.get('photoQueue') || []).filter(x => !done.includes(x)));
+  }
+};
+async function hydrateImgs(root) {
+  for (const img of root.querySelectorAll('img[data-ph]:not([src])')) {
+    const u = await Photos.url(img.dataset.ph);
+    if (u) img.src = u; else img.replaceWith(Object.assign(document.createElement('span'), { className: 'nophoto', textContent: 'الصورة غير متوفرة الآن' }));
+  }
+}
+function photoViewer(id, caption) {
+  sheet(`<h3>${esc(caption || 'صورة')}</h3><img data-ph="${esc(id)}" alt="" style="width:100%;border-radius:12px;display:block"><div class="row"><button class="btn dark" data-x>إغلاق</button></div>`, (el, close) => { el.querySelector('[data-x]').onclick = close; hydrateImgs(el); });
+}
+// a small photo picker: returns {html, init(el) -> getter}
+function photoPicker(key, current, label) {
+  return {
+    html: `<div class="pp" data-pp="${key}"><button type="button" class="btn" data-pick>📷 ${esc(label)}</button><input type="file" accept="image/*" hidden data-file><span class="pv">${current ? `<img data-ph="${esc(current)}" alt=""><button type="button" class="x" data-rm aria-label="حذف الصورة">×</button>` : ''}</span></div>`,
+    init(el) {
+      const box = el.querySelector(`[data-pp="${key}"]`); let id = current || '', busy = null;
+      box.querySelector('[data-pick]').onclick = () => box.querySelector('[data-file]').click();
+      box.querySelector('[data-file]').onchange = e => {
+        const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+        busy = Photos.add(f).then(nid => { id = nid; box.querySelector('.pv').innerHTML = `<img data-ph="${esc(nid)}" alt=""><button type="button" class="x" data-rm aria-label="حذف الصورة">×</button>`; hydrateImgs(box); }).catch(() => toast('تعذرت قراءة الصورة'));
+      };
+      box.addEventListener('click', e => { if (e.target.closest('[data-rm]')) { id = ''; box.querySelector('.pv').innerHTML = ''; } });
+      hydrateImgs(box);
+      return async () => { await busy; return id; };
+    }
+  };
+}
+
+/* ---------- late customers: badge + notification ---------- */
+async function checkLate() {
+  if (!S.key) return;
+  const late = [...S.cs.values()].filter(c => lateDays(c) > 0);
+  try { late.length ? navigator.setAppBadge?.(late.length) : navigator.clearAppBadge?.(); } catch { }
+  if (!late.length || !('Notification' in window) || Notification.permission !== 'granted' || !await meta.get('notif')) return;
+  if (await meta.get('notifDay') === today()) return;
+  await meta.set('notifDay', today());
+  try {
+    const reg = await navigator.serviceWorker?.ready;
+    const body = late.slice(0, 5).map(c => `${c.f.name} (${lateDays(c)} يوم)`).join('، ') + (late.length > 5 ? '…' : '');
+    const opt = { body, tag: 'late', icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', dir: 'rtl', lang: 'ar' };
+    reg ? reg.showNotification(`زبائن متأخرون عن الدفع: ${late.length}`, opt) : new Notification(`زبائن متأخرون عن الدفع: ${late.length}`, opt);
+  } catch { }
 }
 
 /* ---------- UI helpers ---------- */
@@ -149,20 +264,23 @@ const back = () => history.length > 1 ? history.back() : (renderList(), show('li
 function renderList() {
   const q = $('#q').value.trim().toLowerCase().replace(/\s/g, '');
   const all = [...S.cs.values()].filter(c => !c.del);
-  let open = 0, rem = 0;
-  const items = all.map(c => ({ c, k: calc(c) })).map(x => { if (x.c.s === 'open') { open++; rem += Math.max(0, x.k.rem); } return x; })
-    .filter(({ c }) => S.filter === 'all' || c.s === S.filter)
-    .filter(({ c }) => !q || c.f.name.toLowerCase().replace(/\s/g, '').includes(q) || c.f.phone.replace(/\D/g, '').includes(q.replace(/\D/g, '') || '§'))
-    .sort((a, b) => b.c.u - a.c.u);
-  $('#stOpen').textContent = open; $('#stRem').textContent = dh(rem);
-  $('#list').innerHTML = items.length ? items.map(({ c, k }) => {
-    const pct = c.f.total > 0 ? Math.min(100, Math.max(0, k.paid / c.f.total * 100)) : 0;
-    return `<button class="card cust" data-id="${esc(c.id)}"><span class="nm">${esc(c.f.name)}${c.s === 'closed' ? '<span class="tag">مكتمل</span>' : ''}</span><span class="rm">${k.rem > 0 ? dh(k.rem) : '✓ خالص'}</span><span class="ph">${esc(c.f.phone)}</span><span class="lt">آخر عملية ${fdate(k.last)}</span><span class="bar"><i style="width:${pct.toFixed(1)}%"></i></span></button>`;
-  }).join('') : `<div class="empty">${all.length ? 'لا توجد نتائج' : 'لا يوجد زبائن بعد.<br>اضغط «زبون جديد» لتسجيل أول ملف.'}</div>`;
+  let open = 0, rem = 0, late = 0;
+  const items = all.map(c => ({ c, k: calc(c), l: lateDays(c) })).map(x => { if (x.c.s === 'open') { open++; if (x.k.hasTotal) rem += Math.max(0, x.k.rem); } if (x.l) late++; return x; })
+    .filter(({ c, l }) => S.filter === 'all' || (S.filter === 'late' ? l > 0 : c.s === S.filter))
+    .filter(({ c }) => !q || c.f.name.toLowerCase().replace(/\s/g, '').includes(q) || (c.f.phone || '').replace(/\D/g, '').includes(q.replace(/\D/g, '') || '§'))
+    .sort((a, b) => S.filter === 'late' ? b.l - a.l : b.c.u - a.c.u);
+  $('#stOpen').textContent = open; $('#stRem').textContent = dh(rem); $('#stLate').textContent = late;
+  $('#stLateBox').classList.toggle('alert', late > 0);
+  $('#list').innerHTML = items.length ? items.map(({ c, k, l }) => {
+    const pct = k.hasTotal ? Math.min(100, Math.max(0, k.paid / k.total * 100)) : 0;
+    const right = k.hasTotal ? (k.rem > 0 ? dh(k.rem) : '✓ خالص') : 'جمع ' + dh(k.paid);
+    return `<button class="card cust" data-id="${esc(c.id)}"><span class="nm">${esc(c.f.name)}${c.s === 'closed' ? '<span class="tag">مكتمل</span>' : ''}${l ? `<span class="tag late">متأخر ${l} يوم</span>` : ''}</span><span class="rm">${right}</span><span class="ph">${esc(c.f.phone || '—')}</span><span class="lt">${c.nd && c.s === 'open' && !l ? 'الموعد ' + fdate(c.nd) : 'آخر عملية ' + fdate(k.last)}</span>${k.hasTotal ? `<span class="bar"><i style="width:${pct.toFixed(1)}%"></i></span>` : ''}</button>`;
+  }).join('') : `<div class="empty">${all.length ? (S.filter === 'late' ? 'لا يوجد زبائن متأخرون ✓' : 'لا توجد نتائج') : 'لا يوجد زبائن بعد.<br>اضغط «زبون جديد» لتسجيل أول ملف.'}</div>`;
 }
 $('#list').addEventListener('click', e => { const b = e.target.closest('.cust'); b && openCust(b.dataset.id); });
 $('#q').addEventListener('input', renderList);
 $('#filters').addEventListener('click', e => { const b = e.target.closest('.chip'); if (!b) return; S.filter = b.dataset.f; document.querySelectorAll('#filters .chip').forEach(x => x.classList.toggle('on', x === b)); renderList(); });
+$('#stLateBox').addEventListener('click', () => $('#filters [data-f=late]').click());
 
 /* ---------- customer view ---------- */
 const headHTML = () => `<div class="rh gold"><div class="ar">${SHOP.ar}</div><div class="fr">${SHOP.fr1} ${SHOP.fr2}</div><div class="sv">${SHOP.services}</div><div class="ad">${SHOP.addrAr} · <span dir="ltr">${SHOP.phone}</span></div></div>`;
@@ -179,18 +297,31 @@ function scanBanner(sc) {
   }[sc.state];
   return `<div class="banner ${m[0]}">${m[1]}${sc.state === 'older' ? '' : stale}</div>`;
 }
+function dueBanner(c) {
+  if (c.del || c.s !== 'open' || !c.nd) return '';
+  const l = lateDays(c);
+  if (l) return `<div class="banner bad">⏰ متأخر ${l} يوم عن الدفع<small>كان الموعد ${fdate(c.nd)}</small></div>`;
+  const k = calc(c); if (k.hasTotal && k.rem <= 0.005) return '';
+  return `<div class="banner info">الدفعة القادمة: ${fdate(c.nd)}</div>`;
+}
 let curId = null, curScan = null;
 function openCust(id, scan) { curId = id; curScan = scan || null; renderCust(); if (current !== 'cust') go('cust'); }
+function payCell(p) {
+  const lbl = payLabel(p), val = p.a > 0 ? (p.t === 'out' ? '− ' : '') + money(p.a) : '—';
+  return `${p.k !== 'cash' && p.t !== 'out' ? `<span class="kind k-${p.k}">${esc(KINDS[p.k])}</span>` : ''}${val}${p.ph ? ' <span aria-label="صورة">📷</span>' : ''}${p.t === 'out' ? '<span class="note">إرجاع</span>' : ''}${p.d ? `<span class="note">${esc(p.d)}</span>` : ''}${p.v ? '<span class="note">ملغاة</span>' : p.n ? `<span class="note">${esc(p.n)}</span>` : ''}`;
+}
 function renderCust() {
   const c = S.cs.get(curId); if (!c) return;
   const k = calc(c);
-  const rows = k.rows.map(({ p, rem, n }) => `<tr class="${p.v ? 'v' : ''} ${p.t === 'out' ? 'o' : ''}" data-p="${esc(p.id)}"><td class="n">${n}</td><td class="d">${fdate(p.at)}<br>${ftime(p.at)}</td><td class="a">${p.t === 'out' ? '− ' : ''}${money(p.a)}${p.t === 'out' ? '<span class="note">إرجاع</span>' : ''}${p.v ? '<span class="note">ملغاة</span>' : p.n ? `<span class="note">${esc(p.n)}</span>` : ''}</td><td class="r">${p.v ? '—' : money(rem)}</td></tr>`).join('');
-  $('#v-cust').innerHTML = `${c.del ? '<div class="banner bad">هذا الملف محذوف</div>' : ''}${scanBanner(curScan)}
+  const rows = k.rows.map(({ p, rem, cum, n }) => `<tr class="${p.v ? 'v' : ''} ${p.t === 'out' ? 'o' : ''}" data-p="${esc(p.id)}"><td class="n">${n}</td><td class="d">${fdate(p.at)}<br>${ftime(p.at)}</td><td class="a">${payCell(p)}</td><td class="r">${p.v ? '—' : money(k.hasTotal ? rem : cum)}</td></tr>`).join('');
+  $('#v-cust').innerHTML = `${c.del ? '<div class="banner bad">هذا الملف محذوف</div>' : ''}${scanBanner(curScan)}${dueBanner(c)}
   <div class="rcpt">${headHTML()}<div class="rb">
-    <div class="fields"><div class="fld"><span>الزبون</span><b>${esc(c.f.name)}${c.s === 'closed' ? '<span class="closed-stamp">مكتمل</span>' : ''}</b></div><div class="fld"><span>الهاتف</span><b class="ltr">${esc(c.f.phone)}</b></div>${c.f.desc ? `<div class="fld full"><span>الوصف</span><b style="font-weight:500;white-space:pre-wrap">${esc(c.f.desc)}</b></div>` : ''}</div>
-    <div class="amt gold"><span>المبلغ المطلوب</span><b>${dh(c.f.total)}</b></div>
-    <table class="pay"><thead class="gold"><tr><th>رقم</th><th>التاريخ</th><th>المدفوع</th><th>الباقي</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted" style="padding:16px">لا توجد دفعات بعد</td></tr>'}</tbody></table>
-    <div class="sum"><div><span>مجموع المدفوع</span><b>${dh(k.paid)}</b></div><div class="rem ${k.rem <= 0 ? 'done' : ''}"><span>${k.rem < 0 ? 'زائد للزبون' : 'الباقي'}</span><b>${k.rem <= 0 && k.rem > -0.005 ? '✓ خالص' : dh(Math.abs(k.rem))}</b></div></div>
+    ${c.f.photo ? `<button class="prod" data-a="photo"><img data-ph="${esc(c.f.photo)}" alt="صورة المنتوج"><span>صورة المنتوج</span></button>` : ''}
+    <div class="fields"><div class="fld"><span>الزبون</span><b>${esc(c.f.name)}${c.s === 'closed' ? '<span class="closed-stamp">مكتمل</span>' : ''}</b></div><div class="fld"><span>الهاتف</span><b class="ltr">${esc(c.f.phone || '—')}</b></div>${c.f.desc ? `<div class="fld full"><span>الوصف</span><b style="font-weight:500;white-space:pre-wrap">${esc(c.f.desc)}</b></div>` : ''}</div>
+    <div class="amt gold"><span>${k.hasTotal ? 'المبلغ المطلوب' : 'مجموع ما جمع'}</span><b>${dh(k.hasTotal ? k.total : k.paid)}</b></div>
+    <table class="pay"><thead class="gold"><tr><th>رقم</th><th>التاريخ</th><th>الدفعة</th><th>${k.hasTotal ? 'الباقي' : 'المجموع'}</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted" style="padding:16px">لا توجد دفعات بعد</td></tr>'}</tbody></table>
+    ${k.hasTotal ? `<div class="sum"><div><span>مجموع المدفوع</span><b>${dh(k.paid)}</b></div><div class="rem ${k.rem <= 0 ? 'done' : ''}"><span>${k.rem < 0 ? 'زائد للزبون' : 'الباقي'}</span><b>${k.rem <= 0 && k.rem > -0.005 ? '✓ خالص' : dh(Math.abs(k.rem))}</b></div></div>`
+      : `<div class="sum"><div><span>مجموع ما جمع</span><b>${dh(k.paid)}</b></div><div><span>عدد الدفعات</span><b>${c.p.filter(p => !p.v).length}</b></div></div>`}
   </div></div>
   ${c.del ? '' : `<div class="acts">
     <button class="btn pri gold" data-a="pay" style="grid-column:1/-1">+ تسجيل دفعة</button>
@@ -199,7 +330,8 @@ function renderCust() {
     <button class="btn" data-a="more" style="grid-column:1/-1">خيارات أخرى</button>
   </div>`}
   <div class="row"><button class="btn wide" data-a="back">رجوع للقائمة</button></div>
-  <p class="muted" style="text-align:center">اضغط على أي دفعة لإلغائها · أُنشئ الملف ${fdate(c.c)}</p>`;
+  <p class="muted" style="text-align:center">اضغط على أي دفعة لرؤية تفاصيلها · أُنشئ الملف ${fdate(c.c)}</p>`;
+  hydrateImgs($('#v-cust'));
 }
 $('#v-cust').addEventListener('click', e => {
   const a = e.target.closest('[data-a]')?.dataset.a; const tr = e.target.closest('tr[data-p]');
@@ -208,8 +340,9 @@ $('#v-cust').addEventListener('click', e => {
   else if (a === 'send') sendDialog(c);
   else if (a === 'qr') qrDialog(c);
   else if (a === 'more') moreDialog(c);
+  else if (a === 'photo') photoViewer(c.f.photo, 'صورة المنتوج');
   else if (a === 'back') back();
-  else if (tr && !c.del) voidDialog(c, tr.dataset.p);
+  else if (tr) payDetail(c, tr.dataset.p);
 });
 
 /* guard sensitive actions on the secondary phone */
@@ -221,37 +354,76 @@ async function guard(what) {
 }
 
 function payDialog(c, type) {
-  const out = type === 'out';
-  sheet(`<h3>${out ? 'إرجاع مبلغ للزبون' : 'تسجيل دفعة جديدة'}</h3><p class="muted">${esc(c.f.name)} · الباقي حالياً ${dh(calc(c).rem)}</p>
-  <label for="pa">المبلغ (درهم)</label><input id="pa" inputmode="decimal" autocomplete="off" placeholder="0">
-  <label for="pn">ملاحظة (اختياري)</label><input id="pn" maxlength="60" placeholder="${out ? 'سبب الإرجاع' : 'نقداً، تحويل…'}">
+  const out = type === 'out', k = calc(c);
+  const pp = photoPicker('pay', '', 'صورة (اختياري)');
+  const ndDefault = c.f.every ? toDateInput(plusDays(c.f.every)) : '';
+  sheet(`<h3>${out ? 'إرجاع مبلغ للزبون' : 'تسجيل دفعة جديدة'}</h3><p class="muted">${esc(c.f.name)} · ${k.hasTotal ? 'الباقي حالياً ' + dh(k.rem) : 'مجموع ما جمع ' + dh(k.paid)}</p>
+  ${out ? '' : `<label>نوع الدفعة</label><div class="seg4" id="pk">${Object.entries(KINDS).map(([key, v], i) => `<button type="button" data-k="${key}" class="${i ? '' : 'on'}">${v}</button>`).join('')}</div>
+  <div id="pdw" hidden><label for="pd">الوصف *</label><input id="pd" maxlength="80" placeholder="مثلاً: سلسلة ذهب 18، 7 غرام"></div>`}
+  <label for="pa" id="pal">المبلغ (درهم)</label><input id="pa" inputmode="decimal" autocomplete="off" placeholder="0">
+  <p class="muted" id="pah" hidden style="margin:4px 2px 0">اختياري: إذا كتبت القيمة تُحسب في المدفوع، وإذا تركتها فارغة تُسجَّل الدفعة بدون قيمة.</p>
+  <label for="pn">ملاحظة (اختياري)</label><input id="pn" maxlength="60" placeholder="${out ? 'سبب الإرجاع' : 'تحويل، شيك…'}">
+  ${out ? '' : `<label>صورة (اختياري)</label>${pp.html}
+  <label for="pnd">موعد الدفعة القادمة (اختياري)</label><input id="pnd" type="date" value="${ndDefault}">`}
   <p class="muted">التاريخ والوقت: ${fdate(Date.now())} ${ftime(Date.now())}</p>
   <div class="row"><button class="btn ${out ? 'red' : 'pri gold'}" data-ok>حفظ</button><button class="btn" data-no>إلغاء</button></div>`, (el, close) => {
+    let kind = 'cash';
+    const getPhoto = out ? async () => '' : pp.init(el);
+    el.querySelector('#pk')?.addEventListener('click', e => {
+      const b = e.target.closest('[data-k]'); if (!b) return; kind = b.dataset.k;
+      el.querySelectorAll('#pk button').forEach(x => x.classList.toggle('on', x === b));
+      const item = kind !== 'cash';
+      el.querySelector('#pdw').hidden = !item; el.querySelector('#pah').hidden = !item;
+      el.querySelector('#pal').textContent = item ? 'القيمة بالدرهم (اختياري)' : 'المبلغ (درهم)';
+      if (item) el.querySelector('#pd').focus();
+    });
     el.querySelector('[data-no]').onclick = close;
     el.querySelector('[data-ok]').onclick = async () => {
-      const a = num(el.querySelector('#pa').value);
-      if (!(a > 0)) { el.querySelector('#pa').focus(); return toast('أدخل مبلغاً صحيحاً'); }
+      const raw = el.querySelector('#pa').value.trim(), a = raw ? num(raw) : 0;
+      const d = kind === 'cash' ? '' : el.querySelector('#pd').value.trim();
+      if (kind === 'cash' && !(a > 0)) { el.querySelector('#pa').focus(); return toast('أدخل مبلغاً صحيحاً'); }
+      if (kind !== 'cash' && !d) { el.querySelector('#pd').focus(); return toast('اكتب وصف ما أعطاه الزبون'); }
+      if (raw && !(a >= 0)) return toast('القيمة غير صحيحة');
+      const ph = await getPhoto(), nd = out ? 0 : fromDateInput(el.querySelector('#pnd').value);
       close();
-      c.p.push({ id: uid(), at: Date.now(), a, t: type, n: el.querySelector('#pn').value.trim(), v: 0, va: 0, vr: '' });
-      if (c.s === 'closed' && !out) { c.s = 'open'; c.sat = Date.now(); }
+      const now = Date.now();
+      c.p.push(normP({ id: uid(), at: now, a, t: type, k: out ? 'cash' : kind, d, ph, n: el.querySelector('#pn').value.trim() }));
+      if (c.s === 'closed' && !out) { c.s = 'open'; c.sat = now; }
+      if (!out && nd !== c.nd) { c.nd = nd; c.ndt = now; }
       await save(c); curScan = null; renderCust();
       sendDialog(c, out ? 'تم تسجيل الإرجاع.' : 'تم تسجيل الدفعة ✓');
     };
   });
 }
+function payDetail(c, pid) {
+  const p = c.p.find(x => x.id === pid); if (!p) return;
+  const kindTxt = p.t === 'out' ? 'إرجاع مبلغ' : KINDS[p.k];
+  sheet(`<h3>${esc(kindTxt)}${p.v ? ' <span class="tag late">ملغاة</span>' : ''}</h3>
+  <p>${fdate(p.at)} — ${ftime(p.at)}</p>
+  ${p.d ? `<p><b>الوصف:</b> ${esc(p.d)}</p>` : ''}
+  <p><b>${p.k === 'cash' ? 'المبلغ' : 'القيمة'}:</b> ${p.a > 0 ? dh(p.a) : 'بدون قيمة (لا تُحسب)'}</p>
+  ${p.n ? `<p><b>ملاحظة:</b> ${esc(p.n)}</p>` : ''}
+  ${p.v ? `<p class="muted">أُلغيت ${fdate(p.va)}${p.vr ? ' — ' + esc(p.vr) : ''}</p>` : ''}
+  ${p.ph ? `<img data-ph="${esc(p.ph)}" alt="" style="width:100%;border-radius:12px;margin-top:8px;display:block">` : ''}
+  <div class="row">${p.v || c.del ? '' : '<button class="btn red" data-void>إلغاء الدفعة</button>'}<button class="btn dark" data-x>إغلاق</button></div>`, (el, close) => {
+    hydrateImgs(el);
+    el.querySelector('[data-x]').onclick = close;
+    const v = el.querySelector('[data-void]'); if (v) v.onclick = () => { close(); voidDialog(c, pid); };
+  });
+}
 async function voidDialog(c, pid) {
   const p = c.p.find(x => x.id === pid); if (!p || p.v) return;
   if (!await guard('إلغاء دفعة')) return;
-  sheet(`<h3>إلغاء دفعة</h3><p>دفعة ${dh(p.a)} بتاريخ ${fdate(p.at)} ${ftime(p.at)}</p><p class="muted">لا تُحذف الدفعة، بل تبقى مشطوبة في السجل لحمايتك عند أي خلاف.</p><label for="vr">سبب الإلغاء</label><input id="vr" maxlength="60" placeholder="خطأ في الإدخال…"><div class="row"><button class="btn red" data-ok>إلغاء الدفعة</button><button class="btn" data-no>رجوع</button></div>`, (el, close) => {
+  sheet(`<h3>إلغاء دفعة</h3><p>${p.k === 'cash' ? 'دفعة ' + dh(p.a) : esc(payLabel(p))} بتاريخ ${fdate(p.at)} ${ftime(p.at)}</p><p class="muted">لا تُحذف الدفعة، بل تبقى مشطوبة في السجل لحمايتك عند أي خلاف.</p><label for="vr">سبب الإلغاء</label><input id="vr" maxlength="60" placeholder="خطأ في الإدخال…"><div class="row"><button class="btn red" data-ok>إلغاء الدفعة</button><button class="btn" data-no>رجوع</button></div>`, (el, close) => {
     el.querySelector('[data-no]').onclick = close;
     el.querySelector('[data-ok]').onclick = async () => { p.v = 1; p.va = Date.now(); p.vr = el.querySelector('#vr').value.trim(); close(); await save(c); renderCust(); sendDialog(c, 'تم إلغاء الدفعة.'); };
   });
 }
 function moreDialog(c) {
   sheet(`<h3>${esc(c.f.name)}</h3><div class="stack">
-    <button class="btn" data-m="edit">تعديل المعلومات</button>
+    <button class="btn" data-m="edit">تعديل المعلومات والموعد</button>
     <button class="btn" data-m="out">إرجاع مبلغ للزبون</button>
-    <button class="btn" data-m="wa">فتح محادثة واتساب</button>
+    ${c.f.phone ? '<button class="btn" data-m="wa">فتح محادثة واتساب</button>' : ''}
     <button class="btn" data-m="close">${c.s === 'closed' ? 'إعادة فتح الملف' : 'إغلاق الملف (تم التسليم)'}</button>
     <button class="btn red" data-m="del">حذف الملف</button>
     <button class="btn" data-m="x">رجوع</button></div>`, (el, close) => el.addEventListener('click', async e => {
@@ -262,7 +434,7 @@ function moreDialog(c) {
     else if (m === 'close') {
       if (!await guard(c.s === 'closed' ? 'إعادة فتح الملف' : 'إغلاق الملف')) return;
       const k = calc(c);
-      if (c.s === 'open' && k.rem > 0 && !await ask('إغلاق الملف', `ما زال الباقي <b>${dh(k.rem)}</b>. هل تريد الإغلاق رغم ذلك؟`, 'إغلاق')) return;
+      if (c.s === 'open' && k.hasTotal && k.rem > 0 && !await ask('إغلاق الملف', `ما زال الباقي <b>${dh(k.rem)}</b>. هل تريد الإغلاق رغم ذلك؟`, 'إغلاق')) return;
       c.s = c.s === 'closed' ? 'open' : 'closed'; c.sat = Date.now(); await save(c); renderCust(); toast(c.s === 'closed' ? 'تم إغلاق الملف' : 'تم فتح الملف');
     } else if (m === 'del') {
       if (!await guard('حذف الملف')) return;
@@ -271,42 +443,63 @@ function moreDialog(c) {
     }
   }));
 }
+const EVERY = [[0, 'بدون'], [7, 'كل أسبوع'], [15, 'كل 15 يوماً'], [30, 'كل شهر']];
 function custForm(c) {
   const f = c?.f || {};
-  return `<label for="fn">اسم الزبون *</label><input id="fn" value="${esc(f.name)}" autocomplete="off" maxlength="60">
-  <label for="fp">رقم الهاتف *</label><input id="fp" value="${esc(f.phone)}" inputmode="tel" dir="ltr" style="text-align:right" placeholder="06 00 00 00 00" maxlength="20">
+  const pp = photoPicker('prod', f.photo, 'صورة المنتوج (اختياري)');
+  return { pp, html: `<label for="fn">اسم الزبون *</label><input id="fn" value="${esc(f.name)}" autocomplete="off" maxlength="60">
+  <label for="fp">رقم الهاتف (اختياري)</label><input id="fp" value="${esc(f.phone)}" inputmode="tel" dir="ltr" style="text-align:right" placeholder="06 00 00 00 00" maxlength="20">
   <label for="fd">الوصف (القطعة، الوزن، العيار…)</label><textarea id="fd" rows="3" maxlength="300">${esc(f.desc)}</textarea>
-  <label for="ft">المبلغ المطلوب (درهم) *</label><input id="ft" value="${f.total ? f.total : ''}" inputmode="decimal" placeholder="0">`;
+  <label for="ft">الثمن المتفق عليه (اختياري)</label><input id="ft" value="${f.total ? f.total : ''}" inputmode="decimal" placeholder="اتركه فارغاً إذا كان الزبون يجمع فقط">
+  <label>${''}صورة المنتوج</label>${pp.html}
+  <label for="fe">التذكير بالدفع</label><select id="fe">${EVERY.map(([d, t]) => `<option value="${d}" ${(+f.every || 0) === d ? 'selected' : ''}>${t}</option>`).join('')}</select>
+  <label for="fnd">موعد الدفعة القادمة (اختياري)</label><input id="fnd" type="date" value="${toDateInput(c ? c.nd : 0)}">` };
 }
 function readForm(el) {
-  const v = { name: el.querySelector('#fn').value.trim(), phone: el.querySelector('#fp').value.trim(), desc: el.querySelector('#fd').value.trim(), total: num(el.querySelector('#ft').value) };
+  const v = { name: el.querySelector('#fn').value.trim(), phone: el.querySelector('#fp').value.trim(), desc: el.querySelector('#fd').value.trim(), total: el.querySelector('#ft').value.trim() ? num(el.querySelector('#ft').value) : 0, every: +el.querySelector('#fe').value || 0 };
   if (!v.name) return toast('أدخل اسم الزبون'), null;
-  if (v.phone.replace(/\D/g, '').length < 9) return toast('أدخل رقم هاتف صحيحاً'), null;
-  if (!(v.total > 0)) return toast('أدخل المبلغ المطلوب'), null;
+  if (v.phone && v.phone.replace(/\D/g, '').length < 9) return toast('رقم الهاتف غير صحيح (أو اتركه فارغاً)'), null;
+  if (!(v.total >= 0)) return toast('الثمن غير صحيح'), null;
   return v;
 }
+function wireForm(el) {
+  // choosing a reminder fills the next date if empty
+  el.querySelector('#fe').addEventListener('change', e => { const d = +e.target.value, i = el.querySelector('#fnd'); if (d && !i.value) i.value = toDateInput(plusDays(d)); });
+}
 function editDialog(c) {
-  sheet(`<h3>تعديل المعلومات</h3>${custForm(c)}<div class="row"><button class="btn dark" data-ok>حفظ</button><button class="btn" data-no>إلغاء</button></div>`, (el, close) => {
+  const form = custForm(c);
+  sheet(`<h3>تعديل المعلومات</h3>${form.html}<div class="row"><button class="btn dark" data-ok>حفظ</button><button class="btn" data-no>إلغاء</button></div>`, (el, close) => {
+    const getPhoto = form.pp.init(el); wireForm(el);
     el.querySelector('[data-no]').onclick = close;
     el.querySelector('[data-ok]').onclick = async () => {
       const v = readForm(el); if (!v) return;
       if (v.total !== c.f.total && !await guard('تغيير المبلغ المطلوب')) return;
-      close(); c.f = v; c.fat = Date.now(); await save(c); renderCust(); toast('تم الحفظ');
+      v.photo = await getPhoto();
+      const nd = fromDateInput(el.querySelector('#fnd').value), now = Date.now();
+      close();
+      if (JSON.stringify(v) !== JSON.stringify({ name: c.f.name, phone: c.f.phone, desc: c.f.desc, total: c.f.total, every: c.f.every, photo: c.f.photo })) { c.f = v; c.fat = now; }
+      if (nd !== c.nd) { c.nd = nd; c.ndt = now; }
+      await save(c); renderCust(); toast('تم الحفظ');
     };
   });
 }
 function renderNew() {
-  $('#v-new').innerHTML = `<h2>زبون جديد</h2><div class="card">${custForm()}
-  <label for="f1">الدفعة الأولى (اختياري)</label><input id="f1" inputmode="decimal" placeholder="0">
+  const form = custForm();
+  $('#v-new').innerHTML = `<h2>زبون جديد</h2><div class="card">${form.html}
+  <label for="f1">الدفعة الأولى نقداً (اختياري)</label><input id="f1" inputmode="decimal" placeholder="0">
+  <p class="muted">للدفع بالذهب أو سلعة: احفظ الملف ثم «تسجيل دفعة».</p>
   <div class="row"><button class="btn pri gold" data-ok>حفظ وإنشاء الإيصال</button><button class="btn" data-no>إلغاء</button></div></div>`;
   const el = $('#v-new');
+  const getPhoto = form.pp.init(el); wireForm(el);
   el.querySelector('[data-no]').onclick = back;
   el.querySelector('[data-ok]').onclick = async () => {
     const v = readForm(el); if (!v) return;
-    const dup = [...S.cs.values()].find(x => !x.del && x.s === 'open' && x.f.phone.replace(/\D/g, '') === v.phone.replace(/\D/g, ''));
+    const digits = v.phone.replace(/\D/g, '');
+    const dup = digits && [...S.cs.values()].find(x => !x.del && x.s === 'open' && (x.f.phone || '').replace(/\D/g, '') === digits);
     if (dup && !await ask('رقم موجود', `يوجد ملف مفتوح بنفس الرقم باسم <b>${esc(dup.f.name)}</b>. هل تريد إنشاء ملف جديد آخر؟`, 'إنشاء')) return;
-    const now = Date.now(), first = num(el.querySelector('#f1').value);
-    const c = norm({ id: uid(), f: v, fat: now, s: 'open', sat: now, c: now, p: first > 0 ? [{ id: uid(), at: now, a: first, t: 'in' }] : [] });
+    v.photo = await getPhoto();
+    const now = Date.now(), first = num(el.querySelector('#f1').value), nd = fromDateInput(el.querySelector('#fnd').value);
+    const c = norm({ id: uid(), f: v, fat: now, s: 'open', sat: now, nd, ndt: nd ? now : 0, c: now, p: first > 0 ? [{ id: uid(), at: now, a: first, t: 'in' }] : [] });
     await save(c);
     history.replaceState({ v: 'cust' }, ''); curId = c.id; curScan = null; renderCust(); show('cust');
     sendDialog(c, 'تم إنشاء الملف ✓');
@@ -365,22 +558,23 @@ function page1(c, k, issuedAt) {
   // meta
   txt(x, `إيصال رقم ${k.count}`, W - 70, 470, `800 28px ${FONT_AR}`, '#8a6418', 'right');
   txt(x, `تاريخ الإصدار: ${fdate(issuedAt)} — ${ftime(issuedAt)}`, 70, 470, `500 24px ${FONT_AR}`, '#7a6a4d', 'left');
+  if (c.nd && c.s === 'open') txt(x, `الدفعة القادمة: ${fdate(c.nd)}`, W / 2 + 60, 470, `800 26px ${FONT_AR}`, lateDays(c) ? '#b3261e' : '#1d5fa8');
   // fields
   const box = (X, Y, w, h) => { rr(x, X, Y, w, h, 18); x.fillStyle = '#fff'; x.fill(); x.strokeStyle = '#c99a3c'; x.lineWidth = 2.5; x.stroke(); };
   box(640, 495, 530, 84); txt(x, 'الزبون:', 1145, 550, `800 32px ${FONT_AR}`, '#2a1f0e', 'right'); txt(x, c.f.name, 1020, 550, `500 32px ${FONT_AR}`, '#000', 'right', 360);
-  box(70, 495, 540, 84); txt(x, 'الهاتف:', 585, 550, `800 32px ${FONT_AR}`, '#2a1f0e', 'right'); txt(x, c.f.phone, 120, 550, `500 32px ${FONT_AR}`, '#000', 'left', 330);
+  box(70, 495, 540, 84); txt(x, 'الهاتف:', 585, 550, `800 32px ${FONT_AR}`, '#2a1f0e', 'right'); txt(x, c.f.phone || '—', 120, 550, `500 32px ${FONT_AR}`, '#000', 'left', 330);
   box(70, 598, 1100, 138);
   const dl = wrap(x, c.f.desc || '—', 1040, `500 26px ${FONT_AR}`).slice(0, 4);
   dl.forEach((l, i) => txt(x, l, 1140, 640 + i * 30, `500 26px ${FONT_AR}`, '#222', 'right'));
   // amount band
   rr(x, 70, 756, 1100, 84, 22); x.fillStyle = goldGrad(x, 70, 756, 1170, 840); x.fill(); x.strokeStyle = '#8a6418'; x.lineWidth = 2.5; x.stroke();
-  txt(x, 'المبلغ المطلوب:', 1135, 811, `800 38px ${FONT_AR}`, '#1d1203', 'right'); fit(x, dh(c.f.total), 110, 811, 38, FONT_AR, '#1d1203', 'left', 600, 800);
+  txt(x, k.hasTotal ? 'المبلغ المطلوب:' : 'مجموع ما جمع:', 1135, 811, `800 38px ${FONT_AR}`, '#1d1203', 'right'); fit(x, dh(k.hasTotal ? k.total : k.paid), 110, 811, 38, FONT_AR, '#1d1203', 'left', 600, 800);
   // table
   const tX = 70, tW = 1100, tY = 862, headH = 64;
   const footTop = H - 150, sumH = 110, stampH = 200;
   const rowsN = Math.max(k.rows.length, 6), avail = footTop - 30 - stampH - sumH - (tY + headH);
   const rh = Math.min(56, avail / rowsN);
-  const cols = [[1170, 1060, 'رقم'], [1060, 720, 'التاريخ'], [720, 390, 'المبلغ المدفوع'], [390, 70, 'الباقي']];
+  const cols = [[1170, 1060, 'رقم'], [1060, 720, 'التاريخ'], [720, 390, 'الدفعة'], [390, 70, k.hasTotal ? 'الباقي' : 'المجموع']];
   rr(x, tX, tY, tW, headH + rh * rowsN, 18); x.fillStyle = '#fff'; x.fill();
   x.save(); rr(x, tX, tY, tW, headH + rh * rowsN, 18); x.clip();
   x.fillStyle = goldGrad(x, tX, tY, tX + tW, tY + headH); x.fillRect(tX, tY, tW, headH);
@@ -397,17 +591,23 @@ function page1(c, k, issuedAt) {
     if (!r) continue;
     const col = r.p.v ? '#aaa' : r.p.t === 'out' ? '#b3261e' : '#111';
     txt(x, `${fdate(r.p.at)}  ${ftime(r.p.at)}`, 890, y, `500 ${fs}px ${FONT_AR}`, col);
-    txt(x, (r.p.t === 'out' ? '− ' : '') + money(r.p.a) + (r.p.v ? ' (ملغاة)' : r.p.t === 'out' ? ' (إرجاع)' : ''), 555, y, `700 ${fs}px ${FONT_AR}`, col);
-    txt(x, r.p.v ? '—' : money(r.rem), 230, y, `700 ${fs}px ${FONT_AR}`, col);
+    const lbl = r.p.t === 'out' ? '− ' + money(r.p.a) + ' (إرجاع)' : r.p.k === 'cash' ? money(r.p.a) : payLabel(r.p) + (r.p.a > 0 ? ' — ' + money(r.p.a) : '');
+    txt(x, lbl + (r.p.v ? ' (ملغاة)' : ''), 555, y, `700 ${r.p.k === 'cash' ? fs : fs * .85}px ${FONT_AR}`, col, 'center', 320);
+    txt(x, r.p.v ? '—' : money(k.hasTotal ? r.rem : r.cum), 230, y, `700 ${fs}px ${FONT_AR}`, col);
     if (r.p.v) { x.strokeStyle = '#999'; x.lineWidth = 2; x.beginPath(); x.moveTo(400, y - fs * .3); x.lineTo(1050, y - fs * .3); x.stroke(); }
   }
   // summary
   const sY = tY + headH + rh * rowsN + 24;
   rr(x, 640, sY, 530, 84, 18); x.fillStyle = '#fbf6e6'; x.fill(); x.strokeStyle = '#c99a3c'; x.lineWidth = 2; x.stroke();
-  txt(x, 'مجموع المدفوع: ' + dh(k.paid), 905, sY + 54, `800 32px ${FONT_AR}`, '#1d1203');
-  const done = k.rem <= 0.005 || c.s === 'closed';
-  rr(x, 70, sY, 540, 84, 18); x.fillStyle = done ? '#e8f4e8' : '#fdeeee'; x.fill(); x.strokeStyle = done ? '#2e7d32' : '#b3261e'; x.stroke();
-  txt(x, k.rem <= 0.005 ? (k.rem < -0.005 ? 'زائد للزبون: ' + dh(-k.rem) : '✓ خالص — لا يوجد باقي') : 'الباقي: ' + dh(k.rem), 340, sY + 54, `800 32px ${FONT_AR}`, done ? '#1d5b21' : '#8c1d18');
+  fit(x, (k.hasTotal ? 'مجموع المدفوع: ' : 'مجموع ما جمع: ') + dh(k.paid), 905, sY + 54, 32, FONT_AR, '#1d1203', 'center', 500, 800);
+  if (k.hasTotal) {
+    const done = k.rem <= 0.005 || c.s === 'closed';
+    rr(x, 70, sY, 540, 84, 18); x.fillStyle = done ? '#e8f4e8' : '#fdeeee'; x.fill(); x.strokeStyle = done ? '#2e7d32' : '#b3261e'; x.stroke();
+    fit(x, k.rem <= 0.005 ? (k.rem < -0.005 ? 'زائد للزبون: ' + dh(-k.rem) : '✓ خالص — لا يوجد باقي') : 'الباقي: ' + dh(k.rem), 340, sY + 54, 32, FONT_AR, done ? '#1d5b21' : '#8c1d18', 'center', 500, 800);
+  } else {
+    rr(x, 70, sY, 540, 84, 18); x.fillStyle = '#fbf6e6'; x.fill(); x.strokeStyle = '#c99a3c'; x.stroke();
+    txt(x, 'عدد الدفعات: ' + c.p.filter(p => !p.v).length, 340, sY + 54, `800 32px ${FONT_AR}`, '#1d1203');
+  }
   // stamp + thanks
   const bY = footTop - 30 - stampH + 10;
   rr(x, 700, bY, 470, stampH - 20, 22); x.strokeStyle = '#8a6418'; x.lineWidth = 2.5; x.stroke();
@@ -464,41 +664,90 @@ function makePDF(imgs) {
   return new Blob(parts, { type: 'application/pdf' });
 }
 const safeName = s => s.replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '_').slice(0, 40) || 'client';
-async function receiptPDF(c) {
+// photos of the file, collected in order: product first, then each payment
+function photoList(c) {
+  const out = [];
+  if (c.f.photo) out.push({ id: c.f.photo, cap: 'صورة المنتوج' });
+  calc(c).rows.forEach(({ p, n }) => { if (p.ph) out.push({ id: p.ph, cap: `دفعة ${n} · ${fdate(p.at)}${p.v ? ' (ملغاة)' : ''}`, sub: payLabel(p) || (p.a ? dh(p.a) : '') }); });
+  return out;
+}
+async function photoPages(c) {
+  const list = photoList(c), pages = [];
+  const imgs = [];
+  for (const it of list) { const b = await Photos.bytes(it.id); if (b) { try { imgs.push({ ...it, bmp: await createImageBitmap(new Blob([b], { type: 'image/jpeg' })) }); } catch { } } }
+  if (!imgs.length) return pages;
+  const W = 1240, H = 1754, per = 6, cw = 520, ch = 420;
+  for (let i = 0; i < imgs.length; i += per) {
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const x = cv.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+    drawHeader(x, W, 200);
+    txt(x, SHOP.ar, W / 2, 112, `700 70px ${FONT_RQ}`, '#1d1203');
+    txt(x, 'صور الملف', W / 2, 165, `800 34px ${FONT_AR}`, '#3d2a08');
+    txt(x, c.f.name, W / 2, 262, `700 38px ${FONT_AR}`, '#5a3e0a', 'center', 1000);
+    imgs.slice(i, i + per).forEach((im, j) => {
+      const col = j % 2, row = Math.floor(j / 2), X = col ? 70 : 650, Y = 310 + row * 470;
+      rr(x, X - 6, Y - 6, cw + 12, ch + 12, 16); x.fillStyle = '#fbf6e6'; x.fill(); x.strokeStyle = '#c99a3c'; x.lineWidth = 2; x.stroke();
+      const sc = Math.min(cw / im.bmp.width, ch / im.bmp.height), w = im.bmp.width * sc, h = im.bmp.height * sc;
+      x.drawImage(im.bmp, X + (cw - w) / 2, Y + (ch - h) / 2, w, h);
+      txt(x, im.cap, X + cw / 2, Y + ch + 34, `700 24px ${FONT_AR}`, '#2a1f0e', 'center', cw);
+      if (im.sub) txt(x, im.sub, X + cw / 2, Y + ch + 62, `500 20px ${FONT_AR}`, '#7a6a4d', 'center', cw);
+    });
+    x.fillStyle = goldGrad(x, 0, H - 80, W, H); x.fillRect(0, H - 80, W, 80);
+    txt(x, `${SHOP.addrAr}  ·  ${SHOP.phone}`, W / 2, H - 30, `700 26px ${FONT_AR}`, '#1d1203');
+    pages.push(cv);
+  }
+  return pages;
+}
+async function receiptPDF(c, withPhotos) {
   await fontsReady();
   const k = calc(c), now = Date.now(), url = await codeURL(c);
-  const blob = makePDF([await jpeg(page1(c, k, now)), await jpeg(page2(c, k, now, url))]);
-  return new File([blob], `Recu_${safeName(c.f.name)}_${k.count}_${today()}.pdf`, { type: 'application/pdf' });
+  const pages = [page1(c, k, now), page2(c, k, now, url)];
+  if (withPhotos) pages.push(...await photoPages(c));
+  const imgs = []; for (const p of pages) imgs.push(await jpeg(p));
+  return new File([makePDF(imgs)], `Recu_${safeName(c.f.name)}_${k.count}_${today()}.pdf`, { type: 'application/pdf' });
 }
 function download(file) { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
 // the number as WhatsApp search finds it: digits without the leading 0 or country code (6XXXXXXXX)
 function searchNum(p) { const d = intlPhone(p); return d.startsWith('212') ? d.slice(3) : p.replace(/\D/g, ''); }
 function intlPhone(p) { let d = p.replace(/\D/g, ''); if (d.startsWith('00')) d = d.slice(2); if (d.length === 10 && d[0] === '0') d = '212' + d.slice(1); if (d.length === 9 && /^[5-7]/.test(d)) d = '212' + d; return d; }
-function waText(c) { const k = calc(c); return `${SHOP.ar}\nمرحباً ${c.f.name}،\nإيصال رقم ${k.count}\nالمبلغ المطلوب: ${dh(c.f.total)}\nمجموع المدفوع: ${dh(k.paid)}\nالباقي: ${k.rem > 0.005 ? dh(k.rem) : 'خالص ✓'}\nشكراً على ثقتكم.`; }
+function waText(c) { const k = calc(c); return `${SHOP.ar}\nمرحباً ${c.f.name}،\nإيصال رقم ${k.count}\n` + (k.hasTotal ? `المبلغ المطلوب: ${dh(k.total)}\nمجموع المدفوع: ${dh(k.paid)}\nالباقي: ${k.rem > 0.005 ? dh(k.rem) : 'خالص ✓'}` : `مجموع ما جمع: ${dh(k.paid)}`) + (c.nd && c.s === 'open' ? `\nالدفعة القادمة: ${fdate(c.nd)}` : '') + `\nشكراً على ثقتكم.`; }
 function openWA(c) { const a = document.createElement('a'); a.href = `https://wa.me/${intlPhone(c.f.phone)}?text=${encodeURIComponent(waText(c))}`; a.target = '_blank'; a.rel = 'noopener'; a.click(); }
 function sendDialog(c, title = 'إرسال الإيصال') {
-  let file = null;
-  sheet(`<h3>${esc(title)}</h3><p>أرسل الإيصال الجديد (PDF + الرمز) إلى <b>${esc(c.f.name)}</b> · <span dir="ltr">${esc(c.f.phone)}</span></p>
+  let file = null, gen = 0;
+  const nPh = photoList(c).length;
+  let withPhotos = nPh > 0 && (() => { try { return localStorage.getItem('pdfPhotos') !== '0'; } catch { return true; } })();
+  const hasPhone = !!(c.f.phone || '').replace(/\D/g, '');
+  sheet(`<h3>${esc(title)}</h3><p>أرسل الإيصال الجديد (PDF + الرمز) إلى <b>${esc(c.f.name)}</b>${hasPhone ? ` · <span dir="ltr">${esc(c.f.phone)}</span>` : ''}</p>
+  ${nPh ? `<label class="tgl"><input type="checkbox" id="wph" ${withPhotos ? 'checked' : ''}><span>إضافة صفحة الصور (${nPh})</span></label>` : ''}
   <p class="muted" id="pst">جاري تجهيز الملف…</p>
-  <div class="stack"><button class="btn pri gold" data-s="share" disabled>مشاركة PDF عبر واتساب</button>
-  <p class="muted" style="margin:0">عند المشاركة يُنسخ رقم الزبون تلقائياً: في واتساب اضغط 🔍 والصقه.</p>
-  <button class="btn" data-s="wa">فتح محادثة الزبون في واتساب</button>
+  <div class="stack"><button class="btn pri gold" data-s="share" disabled>مشاركة PDF${hasPhone ? ' عبر واتساب' : ''}</button>
+  ${hasPhone ? `<p class="muted" style="margin:0">عند المشاركة يُنسخ رقم الزبون تلقائياً: في واتساب اضغط 🔍 والصقه.</p>
+  <button class="btn" data-s="wa">فتح محادثة الزبون في واتساب</button>` : '<p class="muted" style="margin:0">لا يوجد رقم هاتف: اختر المستلم يدوياً، أو احفظ الملف.</p>'}
   <button class="btn" data-s="dl" disabled>حفظ PDF في الهاتف</button>
   <button class="btn" data-s="x">لاحقاً</button></div>`, async (el, close) => {
+    const build = async () => {
+      const my = ++gen; file = null;
+      el.querySelectorAll('[data-s=share],[data-s=dl]').forEach(b => b.disabled = true);
+      el.querySelector('#pst').textContent = 'جاري تجهيز الملف…';
+      try {
+        const f = await receiptPDF(c, withPhotos); if (my !== gen) return; file = f;
+        el.querySelector('#pst').textContent = `جاهز (${Math.round(f.size / 1024)} KB)${hasPhone ? '. في واتساب اختر الزبون من القائمة.' : '.'}`;
+        el.querySelectorAll('[data-s=share],[data-s=dl]').forEach(b => b.disabled = false);
+      } catch (err) { console.error(err); el.querySelector('#pst').textContent = 'تعذر إنشاء الملف: ' + err.message; }
+    };
+    el.querySelector('#wph')?.addEventListener('change', e => { withPhotos = e.target.checked; try { localStorage.setItem('pdfPhotos', withPhotos ? '1' : '0'); } catch { } build(); });
     el.addEventListener('click', async e => {
       const s = e.target.closest('[data-s]')?.dataset.s; if (!s) return;
       if (s === 'x') return close();
       if (s === 'wa') return openWA(c);
       if (!file) return;
       if (s === 'dl') return download(file);
-      const num = searchNum(c.f.phone);
-      copyText(num).then(ok => ok && toast(`تم نسخ الرقم ${num} — الصقه في بحث واتساب`, 4000));
+      if (hasPhone) { const num = searchNum(c.f.phone); copyText(num).then(ok => ok && toast(`تم نسخ الرقم ${num} — الصقه في بحث واتساب`, 4000)); }
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         try { await navigator.share({ files: [file], title: file.name }); } catch (err) { if (err.name !== 'AbortError') { download(file); toast('تعذرت المشاركة، تم حفظ الملف بدلها'); } }
       } else { download(file); toast('المشاركة غير مدعومة هنا — تم حفظ الملف، أرفقه في واتساب'); }
     });
-    try { file = await receiptPDF(c); el.querySelector('#pst').textContent = `جاهز (${Math.round(file.size / 1024)} KB). في واتساب اختر الزبون من القائمة.`; el.querySelectorAll('[disabled]').forEach(b => b.disabled = false); }
-    catch (err) { console.error(err); el.querySelector('#pst').textContent = 'تعذر إنشاء الملف: ' + err.message; }
+    build();
   });
 }
 
@@ -623,7 +872,14 @@ function doPost(e) {
     if (bad >= 30) return out_({ ok: false, error: 'locked' });
     if (req.secret !== SECRET) { cache.put('bad', String(bad + 1), 900); return out_({ ok: false, error: 'secret' }); }
     const folder = folder_();
-    if (req.action === 'ping') return out_({ ok: true });
+    if (req.action === 'ping') return out_({ ok: true, photos: true });
+    if (req.action === 'putPhoto' || req.action === 'getPhoto') {
+      if (!/^[\\w-]{6,40}$/.test(req.id)) return out_({ ok: false, error: 'id' });
+      const pf = sub_(folder, 'photos'), f = find_(pf, req.id + '.txt');
+      if (req.action === 'getPhoto') return out_({ ok: true, data: f ? f.getBlob().getDataAsString() : null });
+      if (!f) pf.createFile(req.id + '.txt', req.data, 'text/plain');
+      return out_({ ok: true });
+    }
     if (req.action === 'get') {
       const f = find_(folder, DATA);
       return out_({ ok: true, content: f ? f.getBlob().getDataAsString() : null, modified: f ? f.getLastUpdated().getTime() : 0 });
@@ -647,6 +903,7 @@ function doPost(e) {
 function doGet() { return out_({ ok: true, app: 'bijouterie' }); }
 function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function folder_() { const it = DriveApp.getFoldersByName(FOLDER); return it.hasNext() ? it.next() : DriveApp.createFolder(FOLDER); }
+function sub_(folder, name) { const it = folder.getFoldersByName(name); return it.hasNext() ? it.next() : folder.createFolder(name); }
 function find_(folder, name) { const it = folder.getFilesByName(name); return it.hasNext() ? it.next() : null; }
 function backup_(folder, content) {
   const name = 'backup-' + Utilities.formatDate(new Date(), 'Africa/Casablanca', 'yyyy-MM-dd') + '.json';
@@ -719,6 +976,7 @@ function sync(interactive) {
     setSync('busy');
     try {
       const changed = S.gas ? await syncGas() : await syncDrive();
+      if (S.gas) await Photos.upload();
       S.lastSync = Date.now(); await meta.set('lastSync', S.lastSync); await meta.set('dirty', false);
       setSync('ok');
       if (changed) { if (current === 'list') renderList(); if (current === 'cust') renderCust(); }
@@ -737,6 +995,71 @@ $('#syncBtn').onclick = async () => {
   if (!linked()) { renderSettings(); return go('set'); }
   try { await sync(true); toast(S.syncState === 'ok' ? 'تمت المزامنة ✓' : S.syncState === 'offline' ? 'لا يوجد اتصال بالإنترنت' : 'لم تكتمل المزامنة'); } catch (e) { toast('تعذرت المزامنة'); }
 };
+
+/* ---------- biometric lock (WebAuthn: fingerprint / face / phone PIN) ---------- */
+const LOCK_AFTER = 5 * 60e3;
+const Lock = {
+  on: false, pending: [],
+  async supported() { try { return !!window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch { return false; } },
+  hiddenAt() { try { return +localStorage.getItem('hiddenAt') || 0; } catch { return 0; } },
+  markHidden() { try { localStorage.setItem('hiddenAt', String(Date.now())); } catch { } },
+  async enable() {
+    if (!await this.supported()) return info('غير متوفر', 'هذا الهاتف أو المتصفح لا يدعم القفل بالبصمة.');
+    try {
+      const cred = await navigator.credentials.create({ publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        rp: { name: 'Bijouterie Abd Elhanine' },
+        user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'bijouterie-' + (S.device || 'phone'), displayName: SHOP.ar + ' — ' + (S.device || 'الهاتف') },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+        authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
+        timeout: 60000, attestation: 'none'
+      } });
+      await meta.set('bio', { id: b64u(new Uint8Array(cred.rawId)), at: Date.now() });
+      toast('تم تفعيل القفل بالبصمة ✓'); renderSettings();
+    } catch (e) { if (e.name !== 'NotAllowedError') info('تعذر التفعيل', esc(e.message)); }
+  },
+  async disable() {
+    if (!await ask('إلغاء القفل بالبصمة', 'لن يطلب التطبيق البصمة عند فتحه على هذا الهاتف.', 'إلغاء القفل', true)) return;
+    await meta.del('bio'); toast('تم إلغاء القفل'); renderSettings();
+  },
+  async verify() {
+    const bio = await meta.get('bio'); if (!bio) return true;
+    await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), allowCredentials: [{ type: 'public-key', id: unb64u(bio.id) }], userVerification: 'required', timeout: 60000 } });
+    return true;
+  },
+  async lock() {
+    if (this.on || !await meta.get('bio')) return;
+    this.on = true; document.querySelectorAll('.scrim').forEach(x => x.remove()); stopScan();
+    $('#lock').hidden = false; $('#lockMsg').textContent = '';
+    this.tryUnlock(true);
+  },
+  async tryUnlock(auto) {
+    try { await this.verify(); this.unlock(); }
+    catch (e) { $('#lockMsg').textContent = auto ? '' : 'لم يتم التحقق — حاول من جديد، أو افتح بكلمة سر المحل.'; }
+  },
+  unlock() {
+    this.on = false; $('#lock').hidden = true; this.markHidden();
+    const q = this.pending; this.pending = []; q.forEach(f => f());
+  },
+  async needed() { return !!await meta.get('bio') && Date.now() - this.hiddenAt() > LOCK_AFTER; },
+  whenOpen(f) { this.on ? this.pending.push(f) : f(); }
+};
+$('#lockBtn').onclick = () => Lock.tryUnlock(false);
+$('#lockPw').onclick = () => sheet(`<h3>فتح بكلمة سر المحل</h3><input id="lpw" type="password" autocomplete="current-password"><div class="row"><button class="btn dark" data-ok>فتح</button><button class="btn" data-x>إلغاء</button></div>`, (el, close) => {
+  el.querySelector('[data-x]').onclick = close;
+  el.querySelector('[data-ok]').onclick = async () => {
+    const b = el.querySelector('[data-ok]'); b.disabled = true; b.textContent = '…';
+    const d = await deriveKey(el.querySelector('#lpw').value);
+    if (hex(d.kid) !== S.kidHex) { b.disabled = false; b.textContent = 'فتح'; return toast('كلمة السر غير صحيحة'); }
+    close(); Lock.unlock();
+  };
+});
+document.addEventListener('visibilitychange', async () => {
+  if (!S.key) return;
+  if (document.visibilityState === 'hidden') { if (!Lock.on) Lock.markHidden(); }
+  else if (await Lock.needed()) Lock.lock();
+});
+window.addEventListener('pagehide', () => { if (S.key && !Lock.on) Lock.markHidden(); });
 
 /* ---------- settings ---------- */
 async function gasSecret() {
@@ -775,17 +1098,54 @@ function renderSettings() {
     <p style="margin:0 0 4px">الحالة: <b>${esc(st)}</b></p>
     <p class="muted" style="margin:0 0 8px">آخر مزامنة: ${S.lastSync ? fdate(S.lastSync) + ' ' + ftime(S.lastSync) : '—'}</p>
     ${gasBlock}
+    ${S.photoErr ? `<div class="banner warn" style="margin-top:10px">${esc(S.photoErr)}<small>انسخ الكود من جديد والصقه مكان القديم في Apps Script، ثم: Déployer ← Gérer les déploiements ← ✏️ ← Version: Nouvelle version ← Déployer. الرابط لا يتغير.</small></div>` : ''}
     ${S.gas ? '' : `<details style="margin-top:12px"><summary class="muted">الطريقة القديمة (Client ID — تحتاج تسجيل الدخول كل ساعة)</summary>
       <label for="cid">Client ID</label><input id="cid" dir="ltr" value="${esc(S.clientId)}" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off">
       <div class="row"><button class="btn" id="cidSave">حفظ والاتصال</button><button class="btn" id="syncNow">مزامنة الآن</button></div></details>`}
     <p class="muted">البيانات تُحفظ مشفّرة في مجلد «${FOLDER}» داخل Drive، مع نسخة يومية لآخر ${KEEP_BACKUPS} يوماً.</p>
   </div>
   ${S.gas && !CFG.gasUrl ? `<h3>قفل التطبيق ⚠</h3><div class="card" style="border-color:var(--amber)"><p style="margin:0">التطبيق ما زال مفتوحاً: أي شخص يفتح الموقع يستطيع تفعيله. لقفله، افتح ملف <b dir="ltr">config.js</b> في GitHub ← ✏️ ← امسح ما فيه والصق هذا ← Commit changes:</p><textarea readonly rows="3" dir="ltr" style="font:12px ui-monospace,monospace;margin-top:8px">${esc(cfgText())}</textarea><div class="row"><button class="btn dark" id="copyCfg">نسخ</button></div></div>` : ''}
-  <h3>كلمة سر المحل</h3><div class="card"><p style="margin:0">بصمة كلمة السر: <span class="fp">${S.kidHex}</span></p><p class="muted">يجب أن تكون نفس البصمة على الهاتفين. إن اختلفت، فكلمة السر ليست نفسها.</p></div>
+  <h3>كلمة سر المحل</h3><div class="card"><p style="margin:0">بصمة كلمة السر: <span class="fp">${S.kidHex}</span></p><p class="muted">يجب أن تكون نفس البصمة على الهاتفين. إن اختلفت، فكلمة السر ليست نفسها.</p>
+  <button class="btn wide" id="emKey">تحميل مفتاح الطوارئ</button><p class="muted">ملف يفتح كل البيانات بدون كلمة السر (مع برنامج decrypt.py). احفظه في الحاسوب أو USB فقط، ولا ترسله لأحد.</p></div>
+  <h3>تذكير المتأخرين</h3><div class="card" id="notifCard"></div>
+  <h3>القفل بالبصمة</h3><div class="card" id="bioCard"><p class="muted" style="margin:0">جاري التحقق…</p></div>
   <h3>نسخة احتياطية يدوية</h3><div class="card"><div class="row" style="margin-top:0"><button class="btn" id="exp">تصدير ملف</button><button class="btn" id="imp">استيراد ملف</button></div><input type="file" id="impF" accept=".json,application/json" hidden><p class="muted">ملف مشفّر بكلمة سر المحل. الاستيراد يدمج البيانات ولا يحذف شيئاً.</p><p class="muted" id="persist"></p></div>
   <h3>هذا الهاتف</h3><div class="card"><label for="dev">اسم الهاتف</label><input id="dev" value="${esc(S.device)}" maxlength="30"><p class="muted">عدد الملفات: ${[...S.cs.values()].filter(c => !c.del).length}</p><button class="btn red wide" id="reset">مسح بيانات هذا الهاتف</button></div>
   <div class="row"><button class="btn wide" id="setBack">رجوع</button></div>`;
+  (async () => {
+    const card = $('#notifCard'); if (!card) return;
+    const on = !!await meta.get('notif'), can = 'Notification' in window, perm = can ? Notification.permission : 'denied';
+    const late = [...S.cs.values()].filter(c => lateDays(c) > 0).length;
+    card.innerHTML = `<p style="margin:0">الزبائن المتأخرون الآن: <b>${late}</b> — يظهر عددهم في القائمة وعلى أيقونة التطبيق.</p>
+      ${!can ? '<p class="muted">هذا المتصفح لا يدعم الإشعارات.</p>' : on && perm === 'granted'
+        ? `<p class="muted">الإشعارات مفعّلة ✓ — إشعار مرة في اليوم عند فتح التطبيق، ومرة في اليوم في الخلفية إذا سمح الهاتف بذلك.</p><div class="row"><button class="btn" id="notifTest">تجربة</button><button class="btn red" id="notifOff">إيقاف</button></div>`
+        : perm === 'denied' ? '<p class="muted">الإشعارات ممنوعة لهذا التطبيق. فعّلها من إعدادات الهاتف ← التطبيقات ← Chrome ← الإشعارات.</p>'
+        : '<div class="row"><button class="btn dark" id="notifOn">تفعيل الإشعارات</button></div>'}`;
+  })();
+  (async () => {
+    const card = $('#bioCard'); if (!card) return;
+    const bio = await meta.get('bio'), ok = await Lock.supported();
+    card.innerHTML = bio
+      ? `<p style="margin:0">مفعّل ✓ — يطلب التطبيق البصمة أو الوجه إذا بقي مغلقاً أكثر من 5 دقائق.</p><div class="row"><button class="btn red" id="bioOff">إلغاء القفل</button></div>`
+      : ok ? `<p style="margin:0">اطلب البصمة أو الوجه عند فتح التطبيق بعد أكثر من 5 دقائق. خاص بهذا الهاتف فقط.</p><div class="row"><button class="btn dark" id="bioOn">تفعيل القفل بالبصمة</button></div>`
+      : `<p class="muted" style="margin:0">هذا الهاتف أو المتصفح لا يدعم القفل بالبصمة.</p>`;
+  })();
   navigator.storage?.persisted?.().then(p => { const e = $('#persist'); if (e) e.textContent = p ? 'التخزين الدائم مفعّل ✓ (المتصفح لن يحذف البيانات تلقائياً)' : 'التخزين الدائم غير مفعّل — ثبّت التطبيق على الشاشة الرئيسية لتفعيله.'; });
+}
+function emergencyKey() {
+  sheet(`<h3>مفتاح الطوارئ</h3><p>هذا الملف يفتح <b>كل بيانات المحل</b> بدون كلمة السر. من يملكه يقرأ كل شيء.</p><p class="muted">احفظه في الحاسوب أو في USB بجانب decrypt.py، ولا ترسله في واتساب أو البريد.</p><label for="ekp">كلمة سر المحل</label><input id="ekp" type="password" autocomplete="current-password"><div class="row"><button class="btn dark" data-ok>تحميل</button><button class="btn" data-x>إلغاء</button></div>`, (el, close) => {
+    el.querySelector('[data-x]').onclick = close;
+    el.querySelector('[data-ok]').onclick = async () => {
+      const b = el.querySelector('[data-ok]'); b.disabled = true; b.textContent = '…';
+      const pw = el.querySelector('#ekp').value;
+      const d = await deriveKey(pw);
+      if (hex(d.kid) !== S.kidHex) { b.disabled = false; b.textContent = 'تحميل'; return toast('كلمة السر غير صحيحة'); }
+      const base = await crypto.subtle.importKey('raw', te.encode(pw.normalize('NFC')), 'PBKDF2', false, ['deriveBits']);
+      const raw = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: te.encode('bijouterie-abd-elhanine/v1/key'), iterations: 310000, hash: 'SHA-256' }, base, 256));
+      const txt = `BIJOUTERIE ABD ELHANINE — CLE D'URGENCE (secret)\nkid=${S.kidHex}\nkey=${hex(raw).toLowerCase()}\ndate=${today()}\n`;
+      download(new File([txt], 'bijouterie-cle-urgence.txt', { type: 'text/plain' })); close(); toast('تم تحميل مفتاح الطوارئ');
+    };
+  });
 }
 async function copyText(t) { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } }
 function showCodeSheet(code) {
@@ -821,7 +1181,13 @@ $('#v-set').addEventListener('click', async e => {
   else if (t.id === 'syncNow') sync(true).then(() => toast('تمت المزامنة ✓')).catch(() => { });
   else if (t.id === 'exp') { const f = new File([await fileContent([...S.cs.values()])], `bijouterie-backup-${today()}.json`, { type: 'application/json' }); download(f); }
   else if (t.id === 'imp') $('#impF').click();
-  else if (t.id === 'reset') { if (await ask('مسح بيانات هذا الهاتف', 'سيُحذف كل شيء من هذا الهاتف فقط (الزبائن وكلمة السر والإعدادات). تأكد أن المزامنة مع Drive تمت قبل ذلك.', 'مسح', true)) { await store.clear(); for (const k of ['key', 'kid', 'role', 'clientId', 'lastSync', 'gFolder', 'gtok', 'gConnected', 'dirty', 'device', 'gas', 'gasSecret', 'gasSecret2']) await meta.del(k); location.reload(); } }
+  else if (t.id === 'reset') { if (await ask('مسح بيانات هذا الهاتف', 'سيُحذف كل شيء من هذا الهاتف فقط (الزبائن وكلمة السر والإعدادات). تأكد أن المزامنة مع Drive تمت قبل ذلك.', 'مسح', true)) { await store.clear(); await tx('photos', 'readwrite', s => s.clear()); for (const k of ['key', 'kid', 'role', 'clientId', 'lastSync', 'gFolder', 'gtok', 'gConnected', 'dirty', 'device', 'gas', 'gasSecret', 'gasSecret2', 'bio', 'notif', 'notifDay', 'photoQueue']) await meta.del(k); location.reload(); } }
+  else if (t.id === 'emKey') emergencyKey();
+  else if (t.id === 'notifOn') { const p = await Notification.requestPermission(); if (p === 'granted') { await meta.set('notif', true); await meta.del('notifDay'); registerPeriodic(); checkLate(); toast('تم تفعيل الإشعارات ✓'); } renderSettings(); }
+  else if (t.id === 'notifOff') { await meta.set('notif', false); renderSettings(); }
+  else if (t.id === 'notifTest') { await meta.del('notifDay'); const n = [...S.cs.values()].filter(c => lateDays(c) > 0).length; if (n) checkLate(); else { const reg = await navigator.serviceWorker?.ready; reg?.showNotification('مجوهرات عبد الحنين', { body: 'الإشعارات تعمل ✓ — لا يوجد زبائن متأخرون الآن.', icon: 'icons/icon-192.png', dir: 'rtl', lang: 'ar' }); } }
+  else if (t.id === 'bioOn') Lock.enable();
+  else if (t.id === 'bioOff') Lock.disable();
   else if (t.id === 'setBack') back();
 });
 $('#v-set').addEventListener('change', async e => {
@@ -887,6 +1253,10 @@ function renderLanding() {
   $('#ownerLink').onclick = e => { e.preventDefault(); history.replaceState(null, '', baseURL()); renderSetup(); show('setup'); };
 }
 
+async function registerPeriodic() {
+  try { const reg = await navigator.serviceWorker?.ready; if (reg?.periodicSync) await reg.periodicSync.register('late-check', { minInterval: 12 * 36e5 }); } catch { }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.key) { checkLate(); if (current === 'list') renderList(); } });
 /* ---------- boot ---------- */
 async function boot() {
   S.key = await meta.get('key'); const kid = await meta.get('kid');
@@ -909,7 +1279,9 @@ async function boot() {
   history.replaceState({ v: 'list' }, '', baseURL());
   renderList(); show('list');
   setSync(!linked() ? 'off' : canAuto() ? 'ok' : 'need-auth');
-  if (hashCode) handleCode(hashCode);
+  if (await Lock.needed()) Lock.lock();
+  checkLate(); if (await meta.get('notif')) registerPeriodic();
+  if (hashCode) Lock.whenOpen(() => handleCode(hashCode));
   if (authMsgAfter) toast(authMsgAfter, 4000);
   if (canAuto()) sync(false).catch(() => { });
 }
