@@ -39,6 +39,9 @@ const ICONS = {
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
   pencil: '<path d="M4 20l1.2-4.8L16 4.4l3.6 3.6L8.8 18.8z"/><path d="M14 6.4l3.6 3.6"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+  up: '<path d="M7 17L17 7M9 7h8v8"/>',
+  down: '<path d="M17 7L7 17M15 17H7V9"/>',
+  share: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/>',
   phone: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A16 16 0 0 1 4 5a1 1 0 0 1 1-1z"/>'
 };
 const ic = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
@@ -87,9 +90,9 @@ async function dec(str) {
 // c = {id, f:{name,phone,desc,total,every,photo}, fat, s, sat, del, dat, nd, ndt, c, u,
 //      p:[{id,at,a,t:'in'|'out',k:'cash'|'gold'|'silver'|'item',d,ph,n,v,va,vr}]}
 const KINDS = { cash: 'نقود', gold: 'ذهب', silver: 'فضة', item: 'أخرى' };
-const normP = p => ({ id: p.id, at: p.at, a: +p.a || 0, t: p.t || 'in', k: p.k || 'cash', d: p.d || '', ph: p.ph || '', n: p.n || '', v: p.v || 0, va: p.va || 0, vr: p.vr || '' });
-const norm = c => ({ id: c.id, f: { name: '', phone: '', desc: '', total: 0, every: 0, photo: '', ...(c.f || {}) }, fat: c.fat || 0, s: c.s || 'open', sat: c.sat || 0, del: c.del || 0, dat: c.dat || 0, nd: c.nd || 0, ndt: c.ndt || 0, c: c.c || Date.now(), u: c.u || 0, p: (c.p || []).map(normP).sort((x, y) => x.at - y.at) });
-const pack = c => JSON.parse(JSON.stringify(c, (k, v) => (v === '' || (v === 0 && ['v', 'va', 'del', 'dat', 'every', 'nd', 'ndt'].includes(k)) || (k === 'k' && v === 'cash')) ? undefined : v));
+const normP = p => ({ id: p.id, at: p.at, a: +p.a || 0, t: p.t || 'in', k: p.k || 'cash', d: p.d || '', ph: p.ph || '', n: p.n || '', v: p.v || 0, va: p.va || 0, vr: p.vr || '', dir: p.dir || '', g: +p.g || 0, kar: p.kar || '', st: p.st || '' });
+const norm = c => ({ id: c.id, kind: c.kind || '', f: { name: '', phone: '', desc: '', total: 0, every: 0, photo: '', ...(c.f || {}) }, fat: c.fat || 0, s: c.s || 'open', sat: c.sat || 0, del: c.del || 0, dat: c.dat || 0, nd: c.nd || 0, ndt: c.ndt || 0, c: c.c || Date.now(), u: c.u || 0, p: (c.p || []).map(normP).sort((x, y) => x.at - y.at) });
+const pack = c => JSON.parse(JSON.stringify(c, (k, v) => (v === '' || (v === 0 && ['v', 'va', 'del', 'dat', 'every', 'nd', 'ndt', 'g', 'total'].includes(k)) || (k === 'k' && v === 'cash')) ? undefined : v));
 function merge(a, b) {
   if (!a) return norm(b); if (!b) return a;
   const r = norm(a); b = norm(b);
@@ -120,7 +123,7 @@ function calc(c) {
 const dayStart = (t = Date.now()) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
 // days late (0 = not late)
 function lateDays(c) {
-  if (c.del || c.s !== 'open' || !c.nd) return 0;
+  if (c.kind || c.del || c.s !== 'open' || !c.nd) return 0;
   const k = calc(c); if (k.hasTotal && k.rem <= 0.005) return 0;
   const d = Math.floor((dayStart() - dayStart(c.nd)) / 864e5);
   return d > 0 ? d : 0;
@@ -275,8 +278,12 @@ const back = () => history.length > 1 ? history.back() : (renderList(), show('li
 
 /* ---------- list ---------- */
 function renderList() {
+  const art = S.tab === 'a';
+  $('#custStats').hidden = $('#filters').hidden = art; $('#artStats').hidden = !art;
+  $('#newLbl').textContent = art ? 'حرفي جديد' : 'زبون جديد';
+  if (art) return renderArtList();
   const q = $('#q').value.trim().toLowerCase().replace(/\s/g, '');
-  const all = [...S.cs.values()].filter(c => !c.del);
+  const all = [...S.cs.values()].filter(c => !c.del && !c.kind);
   let open = 0, rem = 0, late = 0;
   const items = all.map(c => ({ c, k: calc(c), l: lateDays(c) })).map(x => { if (x.c.s === 'open') { open++; if (x.k.hasTotal) rem += Math.max(0, x.k.rem); } if (x.l) late++; return x; })
     .filter(({ c, l }) => S.filter === 'all' || (S.filter === 'late' ? l > 0 : c.s === S.filter))
@@ -290,7 +297,8 @@ function renderList() {
     return `<button class="card cust" data-id="${esc(c.id)}"><span class="nm">${esc(c.f.name)}${c.s === 'closed' ? '<span class="tag">مكتمل</span>' : ''}${l ? `<span class="tag late">متأخر ${l} يوم</span>` : ''}</span><span class="rm">${right}</span><span class="ph">${esc(c.f.phone || '—')}</span><span class="lt">${c.nd && c.s === 'open' && !l ? 'الموعد ' + fdate(c.nd) : 'آخر عملية ' + fdate(k.last)}</span>${k.hasTotal ? `<span class="bar"><i style="width:${pct.toFixed(1)}%"></i></span>` : ''}</button>`;
   }).join('') : `<div class="empty">${all.length ? (S.filter === 'late' ? ic('check') + ' لا يوجد زبائن متأخرون' : 'لا توجد نتائج') : 'لا يوجد زبائن بعد.<br>اضغط «زبون جديد» لتسجيل أول ملف.'}</div>`;
 }
-$('#list').addEventListener('click', e => { const b = e.target.closest('.cust'); b && openCust(b.dataset.id); });
+$('#list').addEventListener('click', e => { const b = e.target.closest('.cust'); if (!b) return; b.dataset.art ? openArt(b.dataset.art) : openCust(b.dataset.id); });
+$('#tabs').addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (!b) return; S.tab = b.dataset.t; try { localStorage.setItem('tab', S.tab); } catch { } document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x === b)); renderList(); });
 $('#q').addEventListener('input', renderList);
 $('#filters').addEventListener('click', e => { const b = e.target.closest('.chip'); if (!b) return; S.filter = b.dataset.f; document.querySelectorAll('#filters .chip').forEach(x => x.classList.toggle('on', x === b)); renderList(); });
 $('#stLateBox').addEventListener('click', () => $('#filters [data-f=late]').click());
@@ -508,7 +516,7 @@ function renderNew() {
   el.querySelector('[data-ok]').onclick = async () => {
     const v = readForm(el); if (!v) return;
     const digits = v.phone.replace(/\D/g, '');
-    const dup = digits && [...S.cs.values()].find(x => !x.del && x.s === 'open' && (x.f.phone || '').replace(/\D/g, '') === digits);
+    const dup = digits && [...S.cs.values()].find(x => !x.del && !x.kind && x.s === 'open' && (x.f.phone || '').replace(/\D/g, '') === digits);
     if (dup && !await ask('رقم موجود', `يوجد ملف مفتوح بنفس الرقم باسم <b>${esc(dup.f.name)}</b>. هل تريد إنشاء ملف جديد آخر؟`, 'إنشاء')) return;
     v.photo = await getPhoto();
     const now = Date.now(), first = num(el.querySelector('#f1').value), nd = fromDateInput(el.querySelector('#fnd').value);
@@ -519,6 +527,221 @@ function renderNew() {
   };
   go('new');
 }
+
+/* ---------- artisans (الحرفيين): two-way ledger, separate balances ---------- */
+const ART_K = { cash: 'فلوس', gold: 'ذهب', silver: 'فضة', item: 'أخرى' };
+const gnum = v => { const r = Math.round((+v || 0) * 1000) / 1000, [i, d = ''] = Math.abs(r).toString().split('.'); return (r < 0 ? '-' : '') + i.replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + (d ? ',' + d : ''); };
+const gr = v => '⁦' + gnum(v) + '⁩ غ';
+// positive = I gave more than I received = he owes me
+function artCalc(a) {
+  const b = { cash: 0, gold: 0, silver: 0 }, rows = [];
+  a.p.forEach((p, i) => { if (!p.v) { const s = p.dir === 'give' ? 1 : -1; if (p.k === 'gold') b.gold += s * p.g; else if (p.k === 'silver') b.silver += s * p.g; else b.cash += s * p.a; } rows.push({ p, n: i + 1, b: { ...b } }); });
+  return { b, rows };
+}
+const balState = v => Math.abs(v) < 0.0005 ? 0 : v > 0 ? 1 : -1;
+const BAL_TXT = { 1: 'لي عنده', '-1': 'له عندي', 0: 'متعادل' };
+const balHTML = (label, v, fmt) => { const s = balState(v); return `<div class="bal b${s}"><span>${label}</span><b>${s ? fmt(Math.abs(v)) : '—'}</b><small>${BAL_TXT[s]}</small></div>`; };
+const DIR_TXT = { give: 'أعطيته', take: 'أعطاني' };
+function artDetail(p) {
+  if (p.k === 'cash') return dh(p.a);
+  if (p.k === 'item') return (p.d || 'سلعة') + (p.a ? ' — ' + dh(p.a) : '');
+  return [gr(p.g), p.k === 'gold' && p.kar ? 'عيار ' + p.kar : '', p.st === 'old' ? 'قديم' : p.st === 'new' ? 'جديد' : '', p.d].filter(Boolean).join(' · ');
+}
+const artChips = b => [['cash', 'فلوس', dh], ['gold', 'ذهب', gr], ['silver', 'فضة', gr]].filter(([k]) => balState(b[k])).map(([k, l, f]) => `<span class="bchip b${balState(b[k])}">${l} ${f(Math.abs(b[k]))} · ${BAL_TXT[balState(b[k])]}</span>`).join('') || '<span class="bchip b0">متعادل</span>';
+
+function renderArtList() {
+  const q = $('#q').value.trim().toLowerCase().replace(/\s/g, '');
+  const all = [...S.cs.values()].filter(c => !c.del && c.kind === 'art').map(a => ({ a, k: artCalc(a) }));
+  const tot = { cash: 0, gold: 0, silver: 0 }; all.forEach(({ k }) => { for (const x in tot) tot[x] += k.b[x]; });
+  $('#artStats').innerHTML = balHTML('الفلوس', tot.cash, dh) + balHTML('الذهب', tot.gold, gr) + balHTML('الفضة', tot.silver, gr);
+  const items = all.filter(({ a }) => !q || a.f.name.toLowerCase().replace(/\s/g, '').includes(q) || (a.f.phone || '').replace(/\D/g, '').includes(q.replace(/\D/g, '') || '§')).sort((x, y) => y.a.u - x.a.u);
+  $('#list').innerHTML = items.length ? items.map(({ a, k }) => `<button class="card cust art" data-art="${esc(a.id)}"><span class="nm">${esc(a.f.name)}</span><span class="lt">${a.p.length ? fdate(a.p[a.p.length - 1].at) : ''}</span><span class="ph">${esc(a.f.phone || '—')}</span><span></span><span class="chips-b">${artChips(k.b)}</span></button>`).join('')
+    : `<div class="empty">${all.length ? 'لا توجد نتائج' : 'لا يوجد حرفيون بعد.<br>اضغط «حرفي جديد» لفتح أول كناش.'}</div>`;
+}
+let curArt = null;
+function openArt(id) { curArt = id; renderArt(); if (current !== 'art') go('art'); }
+function renderArt() {
+  const a = S.cs.get(curArt); if (!a) return;
+  const k = artCalc(a);
+  const rows = k.rows.slice().reverse().map(({ p, n }) => `<tr class="${p.v ? 'v' : ''}" data-m="${esc(p.id)}"><td class="n">${n}</td><td class="d">${fdate(p.at)}<br>${ftime(p.at)}</td><td><span class="dir d-${p.dir}">${ic(p.dir === 'give' ? 'up' : 'down')} ${DIR_TXT[p.dir]}</span><span class="kind k-${p.k === 'cash' ? 'cash' : p.k}">${ART_K[p.k]}</span></td><td class="a">${artDetail(p)}${p.ph ? ' ' + ic('camera') : ''}${p.v ? '<span class="note">ملغاة</span>' : p.n ? `<span class="note">${esc(p.n)}</span>` : ''}</td></tr>`).join('');
+  $('#v-art').innerHTML = `${a.del ? '<div class="banner bad">هذا الكناش محذوف</div>' : ''}
+  <div class="rcpt"><div class="rh gold"><div class="ar">${esc(a.f.name)}</div><div class="sv">كناش الحرفي · <span dir="ltr">${esc(a.f.phone || '')}</span></div></div><div class="rb">
+    ${a.f.photo || a.f.desc ? `<div class="prod" ${a.f.photo ? 'data-a="photo"' : ''}>${a.f.photo ? `<img data-ph="${esc(a.f.photo)}" alt="">` : ''}<span style="white-space:pre-wrap">${esc(a.f.desc || '')}</span></div>` : ''}
+    <div class="bals">${balHTML('الفلوس', k.b.cash, dh)}${balHTML('الذهب', k.b.gold, gr)}${balHTML('الفضة', k.b.silver, gr)}</div>
+    ${a.del ? '' : `<div class="acts2"><button class="btn give" data-a="give">${ic('up')} أعطيته</button><button class="btn take" data-a="take">${ic('down')} أعطاني</button></div>`}
+    <table class="pay mv"><thead class="gold"><tr><th>رقم</th><th>التاريخ</th><th>العملية</th><th>التفاصيل</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted" style="padding:16px">لا توجد عمليات بعد</td></tr>'}</tbody></table>
+  </div></div>
+  ${a.del ? '' : `<div class="acts"><button class="btn" data-a="send">${ic('share')} كشف الحساب</button><button class="btn" data-a="more">خيارات أخرى</button></div>`}
+  <div class="row"><button class="btn wide" data-a="back">رجوع للقائمة</button></div>
+  <p class="muted" style="text-align:center">الأحدث في الأعلى · اضغط على أي عملية لرؤية تفاصيلها</p>`;
+  hydrateImgs($('#v-art'));
+}
+$('#v-art').addEventListener('click', e => {
+  const a = S.cs.get(curArt); if (!a) return;
+  const act = e.target.closest('[data-a]')?.dataset.a, tr = e.target.closest('tr[data-m]');
+  if (act === 'give' || act === 'take') moveDialog(a, act);
+  else if (act === 'send') artSend(a);
+  else if (act === 'more') artMore(a);
+  else if (act === 'photo') photoViewer(a.f.photo, a.f.name);
+  else if (act === 'back') back();
+  else if (tr) moveDetail(a, tr.dataset.m);
+});
+function moveDialog(a, dir) {
+  const pp = photoPicker('mv', '', 'صورة (اختياري)');
+  sheet(`<h3><span class="dir d-${dir}">${ic(dir === 'give' ? 'up' : 'down')} ${DIR_TXT[dir]}</span> — ${esc(a.f.name)}</h3>
+  <label>النوع</label><div class="seg4" id="mk">${Object.entries(ART_K).map(([key, v], i) => `<button type="button" data-k="${key}" class="${i ? '' : 'on'}">${v}</button>`).join('')}</div>
+  <div id="w-g" hidden><label for="mg">الوزن بالغرام *</label><input id="mg" inputmode="decimal" placeholder="0,00">
+    <div id="w-kar"><label for="mkar">العيار</label><select id="mkar"><option value="">—</option><option>18</option><option>21</option><option>24</option></select></div>
+    <label>الحالة</label><div class="seg4 seg3" id="mst"><button type="button" data-s="new">جديد</button><button type="button" data-s="old">قديم</button><button type="button" data-s="" class="on">—</button></div></div>
+  <div id="w-a"><label for="ma" id="mal">المبلغ (درهم) *</label><input id="ma" inputmode="decimal" placeholder="0"></div>
+  <div id="w-d" hidden><label for="md" id="mdl">الوصف</label><input id="md" maxlength="80"></div>
+  <label for="mn">ملاحظة (اختياري)</label><input id="mn" maxlength="60">
+  <label>صورة (اختياري)</label>${pp.html}
+  <p class="muted">التاريخ والوقت: ${fdate(Date.now())} ${ftime(Date.now())}</p>
+  <div class="row"><button class="btn pri gold" data-ok>حفظ</button><button class="btn" data-no>إلغاء</button></div>`, (el, close) => {
+    let kind = 'cash', st = '';
+    const getPhoto = pp.init(el);
+    const set = () => {
+      const metal = kind === 'gold' || kind === 'silver';
+      el.querySelector('#w-g').hidden = !metal; el.querySelector('#w-kar').hidden = kind !== 'gold';
+      el.querySelector('#w-a').hidden = metal; el.querySelector('#w-d').hidden = kind === 'cash';
+      el.querySelector('#mal').textContent = kind === 'item' ? 'القيمة بالدرهم (اختياري — تُحسب في الفلوس)' : 'المبلغ (درهم) *';
+      el.querySelector('#mdl').textContent = kind === 'item' ? 'الوصف *' : 'الوصف (اختياري، مثلاً: سلسلة، كاسر)';
+    };
+    el.querySelector('#mk').addEventListener('click', e => { const b = e.target.closest('[data-k]'); if (!b) return; kind = b.dataset.k; el.querySelectorAll('#mk button').forEach(x => x.classList.toggle('on', x === b)); set(); });
+    el.querySelector('#mst').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; st = b.dataset.s; el.querySelectorAll('#mst button').forEach(x => x.classList.toggle('on', x === b)); });
+    el.querySelector('[data-no]').onclick = close;
+    el.querySelector('[data-ok]').onclick = async () => {
+      const metal = kind === 'gold' || kind === 'silver';
+      const g = metal ? num(el.querySelector('#mg').value) : 0;
+      const rawA = el.querySelector('#ma').value.trim(), am = metal ? 0 : rawA ? num(rawA) : 0;
+      const d = kind === 'cash' ? '' : el.querySelector('#md').value.trim();
+      if (metal && !(g > 0)) { el.querySelector('#mg').focus(); return toast('أدخل الوزن بالغرام'); }
+      if (kind === 'cash' && !(am > 0)) { el.querySelector('#ma').focus(); return toast('أدخل المبلغ'); }
+      if (kind === 'item' && !d) { el.querySelector('#md').focus(); return toast('اكتب الوصف'); }
+      if (!(am >= 0)) return toast('القيمة غير صحيحة');
+      const ph = await getPhoto(); close();
+      a.p.push(normP({ id: uid(), at: Date.now(), dir, k: kind, g, a: am, kar: kind === 'gold' ? el.querySelector('#mkar').value : '', st: metal ? st : '', d, ph, n: el.querySelector('#mn').value.trim() }));
+      await save(a); renderArt(); toast('تم التسجيل ✓');
+    };
+  });
+}
+function moveDetail(a, id) {
+  const p = a.p.find(x => x.id === id); if (!p) return;
+  sheet(`<h3><span class="dir d-${p.dir}">${ic(p.dir === 'give' ? 'up' : 'down')} ${DIR_TXT[p.dir]}</span> — ${ART_K[p.k]}${p.v ? ' <span class="tag late">ملغاة</span>' : ''}</h3>
+  <p>${fdate(p.at)} — ${ftime(p.at)}</p><p><b>${artDetail(p)}</b></p>
+  ${p.n ? `<p><b>ملاحظة:</b> ${esc(p.n)}</p>` : ''}${p.v ? `<p class="muted">أُلغيت ${fdate(p.va)}${p.vr ? ' — ' + esc(p.vr) : ''}</p>` : ''}
+  ${p.ph ? `<img data-ph="${esc(p.ph)}" alt="" style="width:100%;border-radius:12px;margin-top:8px;display:block">` : ''}
+  <div class="row">${p.v || a.del ? '' : '<button class="btn red" data-void>إلغاء العملية</button>'}<button class="btn dark" data-x>إغلاق</button></div>`, (el, close) => {
+    hydrateImgs(el); el.querySelector('[data-x]').onclick = close;
+    const v = el.querySelector('[data-void]');
+    if (v) v.onclick = async () => {
+      close(); if (!await guard('إلغاء عملية')) return;
+      sheet(`<h3>إلغاء العملية</h3><p class="muted">تبقى مشطوبة في الكناش ولا تُحسب.</p><label for="vr">السبب</label><input id="vr" maxlength="60"><div class="row"><button class="btn red" data-ok>إلغاء العملية</button><button class="btn" data-no>رجوع</button></div>`, (e2, c2) => {
+        e2.querySelector('[data-no]').onclick = c2;
+        e2.querySelector('[data-ok]').onclick = async () => { p.v = 1; p.va = Date.now(); p.vr = e2.querySelector('#vr').value.trim(); c2(); await save(a); renderArt(); toast('تم الإلغاء'); };
+      });
+    };
+  });
+}
+function artForm(a) {
+  const f = a?.f || {}, pp = photoPicker('artp', f.photo, 'صورة (اختياري)');
+  return { pp, html: `<label for="an">الاسم *</label><input id="an" value="${esc(f.name)}" maxlength="60" autocomplete="off">
+  <label for="aph">رقم الهاتف (اختياري)</label><input id="aph" value="${esc(f.phone)}" inputmode="tel" dir="ltr" style="text-align:right" maxlength="20">
+  <label for="ad">ملاحظات (الحرفة، العنوان…)</label><textarea id="ad" rows="2" maxlength="300">${esc(f.desc)}</textarea>
+  <label>صورة</label>${pp.html}` };
+}
+function artEdit(a) {
+  const form = artForm(a);
+  sheet(`<h3>${a ? 'تعديل الحرفي' : 'حرفي جديد'}</h3>${form.html}<div class="row"><button class="btn pri gold" data-ok>حفظ</button><button class="btn" data-no>إلغاء</button></div>`, (el, close) => {
+    const getPhoto = form.pp.init(el);
+    el.querySelector('[data-no]').onclick = close;
+    el.querySelector('[data-ok]').onclick = async () => {
+      const v = { name: el.querySelector('#an').value.trim(), phone: el.querySelector('#aph').value.trim(), desc: el.querySelector('#ad').value.trim(), total: 0, every: 0 };
+      if (!v.name) return toast('أدخل الاسم');
+      if (v.phone && v.phone.replace(/\D/g, '').length < 9) return toast('رقم الهاتف غير صحيح (أو اتركه فارغاً)');
+      v.photo = await getPhoto(); close(); const now = Date.now();
+      if (a) { a.f = v; a.fat = now; await save(a); renderArt(); toast('تم الحفظ ✓'); }
+      else { const n = norm({ id: uid(), kind: 'art', f: v, fat: now, c: now, p: [] }); await save(n); openArt(n.id); }
+    };
+  });
+}
+function artMore(a) {
+  sheet(`<h3>${esc(a.f.name)}</h3><div class="stack"><button class="btn" data-m="edit">${ic('pencil')} تعديل المعلومات</button>
+  ${a.f.phone ? '<button class="btn" data-m="wa">فتح محادثة واتساب</button>' : ''}
+  <button class="btn red" data-m="del">حذف الكناش</button><button class="btn" data-m="x">رجوع</button></div>`, (el, close) => el.addEventListener('click', async e => {
+    const m = e.target.closest('[data-m]')?.dataset.m; if (!m) return; close();
+    if (m === 'edit') artEdit(a);
+    else if (m === 'wa') openWA(a, artWaText(a));
+    else if (m === 'del') {
+      if (!await guard('حذف الكناش')) return;
+      if (!await ask('حذف الكناش', `سيُحذف كناش <b>${esc(a.f.name)}</b>. يبقى موجوداً في النسخ الاحتياطية اليومية على Drive.`, 'حذف', true)) return;
+      a.del = 1; a.dat = Date.now(); await save(a); toast('تم الحذف'); back();
+    }
+  }));
+}
+function artWaText(a) {
+  const b = artCalc(a).b, line = (l, v, f) => balState(v) ? `${l}: ${f(Math.abs(v))} (${BAL_TXT[balState(v)]})` : `${l}: متعادل`;
+  return `${SHOP.ar}\nكشف الحساب — ${a.f.name}\n${line('الفلوس', b.cash, dh)}\n${line('الذهب', b.gold, gr)}\n${line('الفضة', b.silver, gr)}`;
+}
+const artPhotos = a => { const out = []; if (a.f.photo) out.push({ id: a.f.photo, cap: a.f.name }); artCalc(a).rows.forEach(({ p, n }) => { if (p.ph) out.push({ id: p.ph, cap: `${n} · ${DIR_TXT[p.dir]} · ${fdate(p.at)}${p.v ? ' (ملغاة)' : ''}`, sub: ART_K[p.k] + ' — ' + artDetail(p) }); }); return out; };
+function artPages(a, issuedAt) {
+  const W = 1240, H = 1754, k = artCalc(a), rows = k.rows, pages = [];
+  const cols = [[1170, 1090, 'رقم'], [1090, 860, 'التاريخ'], [860, 690, 'العملية'], [690, 70, 'التفاصيل']];
+  let i = 0, pageNo = 0;
+  do {
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const x = cv.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+    let y;
+    if (pageNo === 0) {
+      drawHeader(x, W, 260);
+      txt(x, SHOP.ar, W / 2, 120, `700 80px ${FONT_RQ}`, '#1d1203');
+      txt(x, 'كشف حساب الحرفي', W / 2, 200, `800 40px ${FONT_AR}`, '#3d2a08');
+      txt(x, a.f.name, W - 70, 330, `800 40px ${FONT_AR}`, '#1d1203', 'right', 700);
+      txt(x, a.f.phone || '', 70, 330, `600 30px ${FONT_AR}`, '#5a3e0a', 'left', 400);
+      txt(x, `بتاريخ ${fdate(issuedAt)} — ${ftime(issuedAt)}`, W - 70, 375, `500 24px ${FONT_AR}`, '#7a6a4d', 'right');
+      [['الفلوس', k.b.cash, dh], ['الذهب', k.b.gold, gr], ['الفضة', k.b.silver, gr]].forEach(([l, v, f], j) => {
+        const s = balState(v), X = 1170 - (j + 1) * 360 + 10, Y = 405;
+        rr(x, X, Y, 340, 140, 18); x.fillStyle = s > 0 ? '#e8f0fa' : s < 0 ? '#fdeeee' : '#f4f4f4'; x.fill(); x.strokeStyle = s > 0 ? '#1d5fa8' : s < 0 ? '#b3261e' : '#999'; x.lineWidth = 2.5; x.stroke();
+        txt(x, l, X + 170, Y + 40, `700 28px ${FONT_AR}`, '#3d2a08');
+        fit(x, s ? f(Math.abs(v)) : '—', X + 170, Y + 92, 40, FONT_AR, s > 0 ? '#174a85' : s < 0 ? '#8c1d18' : '#555', 'center', 310, 800);
+        txt(x, BAL_TXT[s], X + 170, Y + 126, `700 22px ${FONT_AR}`, s > 0 ? '#174a85' : s < 0 ? '#8c1d18' : '#555');
+      });
+      y = 580;
+    } else {
+      x.fillStyle = goldGrad(x, 0, 0, W, 110); x.fillRect(0, 0, W, 110);
+      txt(x, `${SHOP.ar} — ${a.f.name} (تابع)`, W / 2, 70, `700 34px ${FONT_AR}`, '#1d1203', 'center', 1100);
+      y = 150;
+    }
+    const rh = 52, headH = 56, maxRows = Math.floor((H - 110 - y - headH) / rh), slice = rows.slice(i, i + maxRows);
+    rr(x, 70, y, 1100, headH + rh * Math.max(slice.length, 1), 16); x.fillStyle = '#fff'; x.fill();
+    x.fillStyle = goldGrad(x, 70, y, 1170, y + headH); x.fillRect(70, y, 1100, headH);
+    cols.forEach(([p1, p2, t]) => txt(x, t, (p1 + p2) / 2, y + 38, `800 26px ${FONT_AR}`, '#1d1203'));
+    slice.forEach((r, j) => {
+      const Y = y + headH + j * rh, cy = Y + rh / 2 + 9, p = r.p, col = p.v ? '#aaa' : '#111';
+      if (j % 2) { x.fillStyle = '#fbf8ee'; x.fillRect(70, Y, 1100, rh); }
+      txt(x, String(r.n), 1130, cy, `800 24px ${FONT_AR}`, '#8a6418');
+      txt(x, `${fdate(p.at)}  ${ftime(p.at)}`, 975, cy, `500 22px ${FONT_AR}`, col);
+      txt(x, DIR_TXT[p.dir], 775, cy, `800 24px ${FONT_AR}`, p.v ? '#aaa' : p.dir === 'give' ? '#174a85' : '#1d5b21');
+      txt(x, ART_K[p.k] + ' — ' + artDetail(p).replace(/[⁦⁩]/g, '') + (p.v ? ' (ملغاة)' : ''), 670, cy, `600 22px ${FONT_AR}`, col, 'right', 580);
+      if (p.v) { x.strokeStyle = '#999'; x.lineWidth = 2; x.beginPath(); x.moveTo(90, cy - 7); x.lineTo(1080, cy - 7); x.stroke(); }
+    });
+    if (!slice.length) txt(x, 'لا توجد عمليات', W / 2, y + headH + 34, `500 24px ${FONT_AR}`, '#777');
+    rr(x, 70, y, 1100, headH + rh * Math.max(slice.length, 1), 16); x.strokeStyle = '#8a6418'; x.lineWidth = 2.5; x.stroke();
+    x.fillStyle = goldGrad(x, 0, H - 80, W, H); x.fillRect(0, H - 80, W, 80);
+    txt(x, `${SHOP.addrAr}  ·  ${SHOP.phone}`, W / 2, H - 30, `700 24px ${FONT_AR}`, '#1d1203');
+    pages.push(cv); i += maxRows; pageNo++;
+  } while (i < rows.length);
+  return pages;
+}
+async function artPDF(a, withPhotos) {
+  await fontsReady();
+  const pages = artPages(a, Date.now());
+  if (withPhotos) pages.push(...await photoPages(a, artPhotos(a)));
+  const imgs = []; for (const p of pages) imgs.push(await jpeg(p));
+  return new File([makePDF(imgs)], `Compte_${safeName(a.f.name)}_${today()}.pdf`, { type: 'application/pdf' });
+}
+const artSend = a => sendDialog(a, 'كشف الحساب', { what: 'كشف الحساب (PDF)', build: w => artPDF(a, w), photos: artPhotos(a).length, wa: artWaText(a) });
 
 /* ---------- QR ---------- */
 function baseURL() { const u = new URL(location.href); u.hash = ''; u.search = ''; u.pathname = u.pathname.replace(/index\.html$/, ''); return u.href; }
@@ -685,8 +908,8 @@ function photoList(c) {
   calc(c).rows.forEach(({ p, n }) => { if (p.ph) out.push({ id: p.ph, cap: `دفعة ${n} · ${fdate(p.at)}${p.v ? ' (ملغاة)' : ''}`, sub: payLabel(p) || (p.a ? dh(p.a) : '') }); });
   return out;
 }
-async function photoPages(c) {
-  const list = photoList(c), pages = [];
+async function photoPages(c, list) {
+  list = list || photoList(c); const pages = [];
   const imgs = [];
   for (const it of list) { const b = await Photos.bytes(it.id); if (b) { try { imgs.push({ ...it, bmp: await createImageBitmap(new Blob([b], { type: 'image/jpeg' })) }); } catch { } } }
   if (!imgs.length) return pages;
@@ -725,13 +948,13 @@ function download(file) { const a = document.createElement('a'); a.href = URL.cr
 function searchNum(p) { const d = intlPhone(p); return d.startsWith('212') ? d.slice(3) : p.replace(/\D/g, ''); }
 function intlPhone(p) { let d = p.replace(/\D/g, ''); if (d.startsWith('00')) d = d.slice(2); if (d.length === 10 && d[0] === '0') d = '212' + d.slice(1); if (d.length === 9 && /^[5-7]/.test(d)) d = '212' + d; return d; }
 function waText(c) { const k = calc(c); return `${SHOP.ar}\nمرحباً ${c.f.name}،\nإيصال رقم ${k.count}\n` + (k.hasTotal ? `المبلغ المطلوب: ${dh(k.total)}\nمجموع المدفوع: ${dh(k.paid)}\nالباقي: ${k.rem > 0.005 ? dh(k.rem) : 'خالص'}` : `مجموع ما جمع: ${dh(k.paid)}`) + (c.nd && c.s === 'open' ? `\nالدفعة القادمة: ${fdate(c.nd)}` : '') + `\nشكراً على ثقتكم.`; }
-function openWA(c) { const a = document.createElement('a'); a.href = `https://wa.me/${intlPhone(c.f.phone)}?text=${encodeURIComponent(waText(c))}`; a.target = '_blank'; a.rel = 'noopener'; a.click(); }
-function sendDialog(c, title = 'إرسال الإيصال') {
+function openWA(c, text) { const a = document.createElement('a'); a.href = `https://wa.me/${intlPhone(c.f.phone)}?text=${encodeURIComponent(text || waText(c))}`; a.target = '_blank'; a.rel = 'noopener'; a.click(); }
+function sendDialog(c, title = 'إرسال الإيصال', opt = {}) {
   let file = null, gen = 0;
-  const nPh = photoList(c).length;
+  const nPh = opt.photos ?? photoList(c).length, buildPDF = opt.build || (w => receiptPDF(c, w));
   let withPhotos = nPh > 0 && (() => { try { return localStorage.getItem('pdfPhotos') !== '0'; } catch { return true; } })();
   const hasPhone = !!(c.f.phone || '').replace(/\D/g, '');
-  sheet(`<h3>${esc(title)}</h3><p>أرسل الإيصال الجديد (PDF + الرمز) إلى <b>${esc(c.f.name)}</b>${hasPhone ? ` · <span dir="ltr">${esc(c.f.phone)}</span>` : ''}</p>
+  sheet(`<h3>${esc(title)}</h3><p>أرسل ${opt.what || 'الإيصال الجديد (PDF + الرمز)'} إلى <b>${esc(c.f.name)}</b>${hasPhone ? ` · <span dir="ltr">${esc(c.f.phone)}</span>` : ''}</p>
   ${nPh ? `<label class="tgl"><input type="checkbox" id="wph" ${withPhotos ? 'checked' : ''}><span>إضافة صفحة الصور (${nPh})</span></label>` : ''}
   <p class="muted" id="pst">جاري تجهيز الملف…</p>
   <div class="stack"><button class="btn pri gold" data-s="share" disabled>مشاركة PDF${hasPhone ? ' عبر واتساب' : ''}</button>
@@ -744,7 +967,7 @@ function sendDialog(c, title = 'إرسال الإيصال') {
       el.querySelectorAll('[data-s=share],[data-s=dl]').forEach(b => b.disabled = true);
       el.querySelector('#pst').textContent = 'جاري تجهيز الملف…';
       try {
-        const f = await receiptPDF(c, withPhotos); if (my !== gen) return; file = f;
+        const f = await buildPDF(withPhotos); if (my !== gen) return; file = f;
         el.querySelector('#pst').textContent = `جاهز (${Math.round(f.size / 1024)} KB)${hasPhone ? '. في واتساب اختر الزبون من القائمة.' : '.'}`;
         el.querySelectorAll('[data-s=share],[data-s=dl]').forEach(b => b.disabled = false);
       } catch (err) { console.error(err); el.querySelector('#pst').textContent = 'تعذر إنشاء الملف: ' + err.message; }
@@ -753,7 +976,7 @@ function sendDialog(c, title = 'إرسال الإيصال') {
     el.addEventListener('click', async e => {
       const s = e.target.closest('[data-s]')?.dataset.s; if (!s) return;
       if (s === 'x') return close();
-      if (s === 'wa') return openWA(c);
+      if (s === 'wa') return openWA(c, opt.wa);
       if (!file) return;
       if (s === 'dl') return download(file);
       if (hasPhone) { const num = searchNum(c.f.phone); copyText(num).then(ok => ok && toast(`تم نسخ الرقم ${num} — الصقه في بحث واتساب`, 4000)); }
@@ -1213,7 +1436,7 @@ $('#v-set').addEventListener('change', async e => {
   }
 });
 $('#setBtn').onclick = () => { renderSettings(); go('set'); };
-$('#newBtn').onclick = renderNew;
+$('#newBtn').onclick = () => S.tab === 'a' ? artEdit(null) : renderNew();
 
 /* ---------- setup ---------- */
 function renderSetup() {
@@ -1290,6 +1513,8 @@ async function boot() {
   S.gFolder = await meta.get('gFolder') || ''; S.gConnected = !!await meta.get('gConnected'); S.device = await meta.get('device') || '';
   const gt = await meta.get('gtok'); if (gt && gt.e > Date.now() + 60e3) { Drive.tok = gt.t; Drive.exp = gt.e; }
   S.cs = new Map((await store.all()).map(c => [c.id, norm(c)]));
+  try { S.tab = localStorage.getItem('tab') || 'c'; } catch { S.tab = 'c'; }
+  document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x.dataset.t === S.tab));
   history.replaceState({ v: 'list' }, '', baseURL());
   renderList(); show('list');
   setSync(!linked() ? 'off' : canAuto() ? 'ok' : 'need-auth');
@@ -1300,6 +1525,6 @@ async function boot() {
   if (canAuto()) sync(false).catch(() => { });
 }
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
-window.__app = { S, enc, dec, merge, compare, calc, receiptPDF, handleCode, norm, pack };
+window.__app = { S, enc, dec, merge, compare, calc, receiptPDF, artPDF, artCalc, handleCode, norm, pack };
 boot().catch(e => { document.body.innerHTML = `<p style="padding:20px">تعذر تشغيل التطبيق: ${esc(e.message)}</p>`; });
 }

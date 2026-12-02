@@ -51,6 +51,23 @@ h2{font-size:22px;margin:6px 0 12px}
 .kind{display:block;font-size:11px;font-weight:800;border-radius:99px;padding:0 6px;margin:0 auto 2px;width:max-content}
 .k-gold{background:#fbefc0;color:#7a5a10}.k-silver{background:#e9edf1;color:#46525e}.k-item{background:#efe6f7;color:#5b3d7a}
 .nophoto{font-size:12px;color:var(--muted)}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:#e9dcb8;border-radius:14px;padding:4px;margin-bottom:12px}
+.tabs button{min-height:44px;border:0;border-radius:11px;background:none;font:inherit;font-weight:800;color:#5a4318;cursor:pointer}
+.tabs button.on{background:var(--paper);color:var(--ink);box-shadow:0 1px 4px #6b4a1230}
+.bals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}
+.bal{border-radius:12px;border:1.5px solid #ccc;background:#f6f6f6;padding:8px 10px;text-align:center}
+.bal span{display:block;font-size:13px;font-weight:700;color:#4a3610}.bal b{display:block;font-size:clamp(14px,4.3vw,18px);line-height:1.25;overflow-wrap:anywhere}.bal small{font-size:12px;font-weight:700}
+.bal.b1{background:#e8f0fa;border-color:#93b5df;color:#174a85}.bal.b-1{background:#fdecea;border-color:#e59a94;color:#8c1d18}
+.chips-b{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.bchip{font-size:12px;font-weight:700;border-radius:99px;padding:2px 8px;background:#eee;color:#555}.bchip.b1{background:#e8f0fa;color:#174a85}.bchip.b-1{background:#fdecea;color:#8c1d18}
+.acts2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+.btn.give{background:#e8f0fa;border-color:#1d5fa8;color:#174a85}.btn.take{background:#e9f5ea;border-color:#2e7d32;color:#1d5b21}
+.dir{display:inline-flex;align-items:center;gap:3px;font-weight:800;font-size:13px;border-radius:99px;padding:1px 8px;white-space:nowrap}
+.d-give{background:#e8f0fa;color:#174a85}.d-take{background:#e9f5ea;color:#1d5b21}
+.pay.mv{table-layout:fixed}.mv th:nth-child(1){width:30px}.mv th:nth-child(2){width:76px}.mv th:nth-child(3){width:84px}
+.mv td{font-size:14px}.pay.mv td.a{font-weight:600;white-space:normal;overflow-wrap:anywhere;text-align:start;line-height:1.35}.mv .dir{font-size:12px;padding:1px 6px}
+.k-cash{background:#eef3ea;color:#3c5a2a}
+.seg3{grid-template-columns:repeat(3,1fr)}
 .tgl{display:flex;align-items:center;gap:10px;margin:10px 0;font-weight:700;color:var(--ink);font-size:15px;cursor:pointer}
 .tgl input{width:22px;height:22px;accent-color:var(--gold4)}
 @media(max-width:400px){.stats{grid-template-columns:1fr 1fr}.late-box{grid-column:1/-1}}
@@ -175,7 +192,9 @@ a{color:var(--blue)}
 <main>
   <section class="view" id="v-list">
     <div id="authBanner"></div>
-    <div class="stats">
+    <div class="tabs" id="tabs"><button data-t="c" class="on">الزبائن</button><button data-t="a">الحرفيين</button></div>
+    <div class="stats bals" id="artStats" hidden></div>
+    <div class="stats" id="custStats">
       <div class="stat gold"><span>ملفات مفتوحة</span><b id="stOpen">0</b></div>
       <div class="stat gold"><span>مجموع الباقي</span><b id="stRem">0</b></div>
       <button class="stat late-box" id="stLateBox"><span>متأخرون</span><b id="stLate">0</b></button>
@@ -192,6 +211,7 @@ a{color:var(--blue)}
 
   <section class="view" id="v-cust"></section>
   <section class="view" id="v-new"></section>
+  <section class="view" id="v-art"></section>
   <section class="view" id="v-scan">
     <h2>مسح رمز الزبون</h2>
     <div class="scanbox"><video id="video" playsinline muted></video><div class="frame"></div><div class="hint" id="scanHint">وجّه الكاميرا نحو الرمز</div></div>
@@ -215,7 +235,7 @@ a{color:var(--blue)}
 </div>
 
 <nav class="dock" id="dock">
-  <button class="btn" id="newBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10" cy="8" r="4"/><path d="M2 21a8 8 0 0 1 13-6M19 14v7M15.5 17.5h7"/></svg>زبون جديد</button>
+  <button class="btn" id="newBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10" cy="8" r="4"/><path d="M2 21a8 8 0 0 1 13-6M19 14v7M15.5 17.5h7"/></svg><span id="newLbl">زبون جديد</span></button>
   <button class="btn pri gold" id="scanBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M7 12h10"/></svg>مسح QR</button>
 </nav>
 
