@@ -155,6 +155,8 @@ table.pay{width:100%;border-collapse:separate;border-spacing:0;border:1.5px soli
 .landing .rcpt{padding-bottom:16px}
 .landing p{padding:0 16px}
 a{color:var(--blue)}
+.ic{width:1.15em;height:1.15em;vertical-align:-.2em;display:inline-block;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.toast .ic{color:#9ee6a3}
 .seg{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .seg button{min-height:64px;border-radius:14px;border:1.5px solid var(--line);background:#fff;cursor:pointer;font-weight:700;padding:8px}
 .seg button small{display:block;font-weight:400;color:var(--muted);font-size:12px}
@@ -182,7 +184,7 @@ a{color:var(--blue)}
     <div class="chips" id="filters">
       <button class="chip on" data-f="open">مفتوحة</button>
       <button class="chip" data-f="closed">مكتملة</button>
-      <button class="chip" data-f="late">⏰ متأخرة</button>
+      <button class="chip" data-f="late"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M5 3L2 6M19 3l3 3"/></svg> متأخرة</button>
       <button class="chip" data-f="all">الكل</button>
     </div>
     <div class="list" id="list"></div>

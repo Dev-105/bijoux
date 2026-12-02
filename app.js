@@ -30,6 +30,19 @@ const ftime = t => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const num = v => { const n = parseFloat(String(v).replace(/\s/g, '').replace(',', '.')); return isFinite(n) ? n : NaN; };
 
+/* ---------- icons (inline SVG, Bootstrap-style line icons) ---------- */
+const ICONS = {
+  camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  warn: '<path d="M12 3.5L22 20.5H2z"/><path d="M12 10v4.5M12 17.6v.1"/>',
+  alarm: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M5 3L2 6M19 3l3 3"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+  pencil: '<path d="M4 20l1.2-4.8L16 4.4l3.6 3.6L8.8 18.8z"/><path d="M14 6.4l3.6 3.6"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+  phone: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A16 16 0 0 1 4 5a1 1 0 0 1 1-1z"/>'
+};
+const ic = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
+
 /* ---------- state ---------- */
 const S = { cs: new Map(), key: null, kid: null, kidHex: '', role: 'main', clientId: '', lastSync: 0, gFolder: '', gConnected: false, filter: 'open', device: '', syncState: 'off', syncErr: '' };
 
@@ -190,7 +203,7 @@ function photoViewer(id, caption) {
 // a small photo picker: returns {html, init(el) -> getter}
 function photoPicker(key, current, label) {
   return {
-    html: `<div class="pp" data-pp="${key}"><button type="button" class="btn" data-pick>📷 ${esc(label)}</button><input type="file" accept="image/*" hidden data-file><span class="pv">${current ? `<img data-ph="${esc(current)}" alt=""><button type="button" class="x" data-rm aria-label="حذف الصورة">×</button>` : ''}</span></div>`,
+    html: `<div class="pp" data-pp="${key}"><button type="button" class="btn" data-pick>${ic('camera')} ${esc(label)}</button><input type="file" accept="image/*" hidden data-file><span class="pv">${current ? `<img data-ph="${esc(current)}" alt=""><button type="button" class="x" data-rm aria-label="حذف الصورة">×</button>` : ''}</span></div>`,
     init(el) {
       const box = el.querySelector(`[data-pp="${key}"]`); let id = current || '', busy = null;
       box.querySelector('[data-pick]').onclick = () => box.querySelector('[data-file]').click();
@@ -222,7 +235,7 @@ async function checkLate() {
 }
 
 /* ---------- UI helpers ---------- */
-function toast(msg, ms = 2600) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), ms); }
+function toast(msg, ms = 2600) { const t = document.createElement('div'); t.className = 'toast'; const ok = / ✓/.test(msg); msg = msg.replace(/ ✓/g, ''); t.textContent = msg; if (ok) t.insertAdjacentHTML('afterbegin', ic('check') + ' '); document.body.appendChild(t); setTimeout(() => t.remove(), ms); }
 function sheet(html, onMount) {
   const sc = document.createElement('div'); sc.className = 'scrim';
   sc.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
@@ -273,9 +286,9 @@ function renderList() {
   $('#stLateBox').classList.toggle('alert', late > 0);
   $('#list').innerHTML = items.length ? items.map(({ c, k, l }) => {
     const pct = k.hasTotal ? Math.min(100, Math.max(0, k.paid / k.total * 100)) : 0;
-    const right = k.hasTotal ? (k.rem > 0 ? dh(k.rem) : '✓ خالص') : 'جمع ' + dh(k.paid);
+    const right = k.hasTotal ? (k.rem > 0 ? dh(k.rem) : ic('check') + ' خالص') : 'جمع ' + dh(k.paid);
     return `<button class="card cust" data-id="${esc(c.id)}"><span class="nm">${esc(c.f.name)}${c.s === 'closed' ? '<span class="tag">مكتمل</span>' : ''}${l ? `<span class="tag late">متأخر ${l} يوم</span>` : ''}</span><span class="rm">${right}</span><span class="ph">${esc(c.f.phone || '—')}</span><span class="lt">${c.nd && c.s === 'open' && !l ? 'الموعد ' + fdate(c.nd) : 'آخر عملية ' + fdate(k.last)}</span>${k.hasTotal ? `<span class="bar"><i style="width:${pct.toFixed(1)}%"></i></span>` : ''}</button>`;
-  }).join('') : `<div class="empty">${all.length ? (S.filter === 'late' ? 'لا يوجد زبائن متأخرون ✓' : 'لا توجد نتائج') : 'لا يوجد زبائن بعد.<br>اضغط «زبون جديد» لتسجيل أول ملف.'}</div>`;
+  }).join('') : `<div class="empty">${all.length ? (S.filter === 'late' ? ic('check') + ' لا يوجد زبائن متأخرون' : 'لا توجد نتائج') : 'لا يوجد زبائن بعد.<br>اضغط «زبون جديد» لتسجيل أول ملف.'}</div>`;
 }
 $('#list').addEventListener('click', e => { const b = e.target.closest('.cust'); b && openCust(b.dataset.id); });
 $('#q').addEventListener('input', renderList);
@@ -289,8 +302,8 @@ function scanBanner(sc) {
   const fresh = S.role === 'main' || Date.now() - S.lastSync < FRESH_MS;
   const stale = fresh ? '' : `<small>آخر مزامنة لهذا الهاتف: ${S.lastSync ? fdate(S.lastSync) + ' ' + ftime(S.lastSync) : 'لم تتم أبداً'} — قد توجد عمليات أحدث في الهاتف الرئيسي.</small>`;
   const m = {
-    same: ['ok', '✓ الإيصال صحيح ومطابق لآخر وضعية'],
-    older: ['bad', `⚠ إيصال قديم! يحتوي على ${sc.qrCount} عملية، والملف وصل إلى ${sc.localCount}.<small>لا تعتمد على هذا الإيصال. المعلومات المعروضة أسفله هي الصحيحة.</small>`],
+    same: ['ok', ic('check') + ' الإيصال صحيح ومطابق لآخر وضعية'],
+    older: ['bad', `${ic('warn')} إيصال قديم! يحتوي على ${sc.qrCount} عملية، والملف وصل إلى ${sc.localCount}.<small>لا تعتمد على هذا الإيصال. المعلومات المعروضة أسفله هي الصحيحة.</small>`],
     newer: ['info', 'تم تحديث الملف من الإيصال (كانت نسخة هذا الهاتف أقدم)'],
     diverged: ['warn', 'تم دمج عمليات الإيصال مع عمليات هذا الهاتف'],
     imported: ['info', 'زبون جديد على هذا الهاتف — تم استيراده من الإيصال']
@@ -300,7 +313,7 @@ function scanBanner(sc) {
 function dueBanner(c) {
   if (c.del || c.s !== 'open' || !c.nd) return '';
   const l = lateDays(c);
-  if (l) return `<div class="banner bad">⏰ متأخر ${l} يوم عن الدفع<small>كان الموعد ${fdate(c.nd)}</small></div>`;
+  if (l) return `<div class="banner bad">${ic('alarm')} متأخر ${l} يوم عن الدفع<small>كان الموعد ${fdate(c.nd)}</small></div>`;
   const k = calc(c); if (k.hasTotal && k.rem <= 0.005) return '';
   return `<div class="banner info">الدفعة القادمة: ${fdate(c.nd)}</div>`;
 }
@@ -308,7 +321,7 @@ let curId = null, curScan = null;
 function openCust(id, scan) { curId = id; curScan = scan || null; renderCust(); if (current !== 'cust') go('cust'); }
 function payCell(p) {
   const lbl = payLabel(p), val = p.a > 0 ? (p.t === 'out' ? '− ' : '') + money(p.a) : '—';
-  return `${p.k !== 'cash' && p.t !== 'out' ? `<span class="kind k-${p.k}">${esc(KINDS[p.k])}</span>` : ''}${val}${p.ph ? ' <span aria-label="صورة">📷</span>' : ''}${p.t === 'out' ? '<span class="note">إرجاع</span>' : ''}${p.d ? `<span class="note">${esc(p.d)}</span>` : ''}${p.v ? '<span class="note">ملغاة</span>' : p.n ? `<span class="note">${esc(p.n)}</span>` : ''}`;
+  return `${p.k !== 'cash' && p.t !== 'out' ? `<span class="kind k-${p.k}">${esc(KINDS[p.k])}</span>` : ''}${val}${p.ph ? ` <span aria-label="صورة">${ic('camera')}</span>` : ''}${p.t === 'out' ? '<span class="note">إرجاع</span>' : ''}${p.d ? `<span class="note">${esc(p.d)}</span>` : ''}${p.v ? '<span class="note">ملغاة</span>' : p.n ? `<span class="note">${esc(p.n)}</span>` : ''}`;
 }
 function renderCust() {
   const c = S.cs.get(curId); if (!c) return;
@@ -320,7 +333,7 @@ function renderCust() {
     <div class="fields"><div class="fld"><span>الزبون</span><b>${esc(c.f.name)}${c.s === 'closed' ? '<span class="closed-stamp">مكتمل</span>' : ''}</b></div><div class="fld"><span>الهاتف</span><b class="ltr">${esc(c.f.phone || '—')}</b></div>${c.f.desc ? `<div class="fld full"><span>الوصف</span><b style="font-weight:500;white-space:pre-wrap">${esc(c.f.desc)}</b></div>` : ''}</div>
     <div class="amt gold"><span>${k.hasTotal ? 'المبلغ المطلوب' : 'مجموع ما جمع'}</span><b>${dh(k.hasTotal ? k.total : k.paid)}</b></div>
     <table class="pay"><thead class="gold"><tr><th>رقم</th><th>التاريخ</th><th>الدفعة</th><th>${k.hasTotal ? 'الباقي' : 'المجموع'}</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted" style="padding:16px">لا توجد دفعات بعد</td></tr>'}</tbody></table>
-    ${k.hasTotal ? `<div class="sum"><div><span>مجموع المدفوع</span><b>${dh(k.paid)}</b></div><div class="rem ${k.rem <= 0 ? 'done' : ''}"><span>${k.rem < 0 ? 'زائد للزبون' : 'الباقي'}</span><b>${k.rem <= 0 && k.rem > -0.005 ? '✓ خالص' : dh(Math.abs(k.rem))}</b></div></div>`
+    ${k.hasTotal ? `<div class="sum"><div><span>مجموع المدفوع</span><b>${dh(k.paid)}</b></div><div class="rem ${k.rem <= 0 ? 'done' : ''}"><span>${k.rem < 0 ? 'زائد للزبون' : 'الباقي'}</span><b>${k.rem <= 0 && k.rem > -0.005 ? ic('check') + ' خالص' : dh(Math.abs(k.rem))}</b></div></div>`
       : `<div class="sum"><div><span>مجموع ما جمع</span><b>${dh(k.paid)}</b></div><div><span>عدد الدفعات</span><b>${c.p.filter(p => !p.v).length}</b></div></div>`}
   </div></div>
   ${c.del ? '' : `<div class="acts">
@@ -391,7 +404,7 @@ function payDialog(c, type) {
       if (c.s === 'closed' && !out) { c.s = 'open'; c.sat = now; }
       if (!out && nd !== c.nd) { c.nd = nd; c.ndt = now; }
       await save(c); curScan = null; renderCust();
-      sendDialog(c, out ? 'تم تسجيل الإرجاع.' : 'تم تسجيل الدفعة ✓');
+      sendDialog(c, out ? 'تم تسجيل الإرجاع' : 'تم تسجيل الدفعة');
     };
   });
 }
@@ -502,7 +515,7 @@ function renderNew() {
     const c = norm({ id: uid(), f: v, fat: now, s: 'open', sat: now, nd, ndt: nd ? now : 0, c: now, p: first > 0 ? [{ id: uid(), at: now, a: first, t: 'in' }] : [] });
     await save(c);
     history.replaceState({ v: 'cust' }, ''); curId = c.id; curScan = null; renderCust(); show('cust');
-    sendDialog(c, 'تم إنشاء الملف ✓');
+    sendDialog(c, 'تم إنشاء الملف');
   };
   go('new');
 }
@@ -554,7 +567,8 @@ function page1(c, k, issuedAt) {
   fit(x, SHOP.servicesFr, W / 2, 300, 30, FONT_FR, '#2a1a04', 'center', 1080);
   fit(x, SHOP.addrAr, 900, 350, 24, FONT_AR, '#2a1a04', 'center', 520); fit(x, SHOP.addrFr, 330, 350, 24, FONT_FR, '#2a1a04', 'center', 520);
   rr(x, W / 2 - 190, 360, 380, 50, 25); x.fillStyle = '#fff8'; x.fill(); x.strokeStyle = '#5a3e0a'; x.lineWidth = 2.5; x.stroke();
-  txt(x, '☎ ' + SHOP.phone, W / 2, 397, `800 34px ${FONT_AR}`, '#1d1203');
+  txt(x, SHOP.phone, W / 2 + 20, 397, `800 34px ${FONT_AR}`, '#1d1203');
+  x.save(); x.translate(W / 2 - 150, 368); x.scale(1.4, 1.4); x.strokeStyle = '#1d1203'; x.lineWidth = 2; x.lineJoin = 'round'; x.stroke(new Path2D('M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A16 16 0 0 1 4 5a1 1 0 0 1 1-1z')); x.restore();
   // meta
   txt(x, `إيصال رقم ${k.count}`, W - 70, 470, `800 28px ${FONT_AR}`, '#8a6418', 'right');
   txt(x, `تاريخ الإصدار: ${fdate(issuedAt)} — ${ftime(issuedAt)}`, 70, 470, `500 24px ${FONT_AR}`, '#7a6a4d', 'left');
@@ -603,7 +617,7 @@ function page1(c, k, issuedAt) {
   if (k.hasTotal) {
     const done = k.rem <= 0.005 || c.s === 'closed';
     rr(x, 70, sY, 540, 84, 18); x.fillStyle = done ? '#e8f4e8' : '#fdeeee'; x.fill(); x.strokeStyle = done ? '#2e7d32' : '#b3261e'; x.stroke();
-    fit(x, k.rem <= 0.005 ? (k.rem < -0.005 ? 'زائد للزبون: ' + dh(-k.rem) : '✓ خالص — لا يوجد باقي') : 'الباقي: ' + dh(k.rem), 340, sY + 54, 32, FONT_AR, done ? '#1d5b21' : '#8c1d18', 'center', 500, 800);
+    fit(x, k.rem <= 0.005 ? (k.rem < -0.005 ? 'زائد للزبون: ' + dh(-k.rem) : 'خالص — لا يوجد باقي') : 'الباقي: ' + dh(k.rem), 340, sY + 54, 32, FONT_AR, done ? '#1d5b21' : '#8c1d18', 'center', 500, 800);
   } else {
     rr(x, 70, sY, 540, 84, 18); x.fillStyle = '#fbf6e6'; x.fill(); x.strokeStyle = '#c99a3c'; x.stroke();
     txt(x, 'عدد الدفعات: ' + c.p.filter(p => !p.v).length, 340, sY + 54, `800 32px ${FONT_AR}`, '#1d1203');
@@ -710,7 +724,7 @@ function download(file) { const a = document.createElement('a'); a.href = URL.cr
 // the number as WhatsApp search finds it: digits without the leading 0 or country code (6XXXXXXXX)
 function searchNum(p) { const d = intlPhone(p); return d.startsWith('212') ? d.slice(3) : p.replace(/\D/g, ''); }
 function intlPhone(p) { let d = p.replace(/\D/g, ''); if (d.startsWith('00')) d = d.slice(2); if (d.length === 10 && d[0] === '0') d = '212' + d.slice(1); if (d.length === 9 && /^[5-7]/.test(d)) d = '212' + d; return d; }
-function waText(c) { const k = calc(c); return `${SHOP.ar}\nمرحباً ${c.f.name}،\nإيصال رقم ${k.count}\n` + (k.hasTotal ? `المبلغ المطلوب: ${dh(k.total)}\nمجموع المدفوع: ${dh(k.paid)}\nالباقي: ${k.rem > 0.005 ? dh(k.rem) : 'خالص ✓'}` : `مجموع ما جمع: ${dh(k.paid)}`) + (c.nd && c.s === 'open' ? `\nالدفعة القادمة: ${fdate(c.nd)}` : '') + `\nشكراً على ثقتكم.`; }
+function waText(c) { const k = calc(c); return `${SHOP.ar}\nمرحباً ${c.f.name}،\nإيصال رقم ${k.count}\n` + (k.hasTotal ? `المبلغ المطلوب: ${dh(k.total)}\nمجموع المدفوع: ${dh(k.paid)}\nالباقي: ${k.rem > 0.005 ? dh(k.rem) : 'خالص'}` : `مجموع ما جمع: ${dh(k.paid)}`) + (c.nd && c.s === 'open' ? `\nالدفعة القادمة: ${fdate(c.nd)}` : '') + `\nشكراً على ثقتكم.`; }
 function openWA(c) { const a = document.createElement('a'); a.href = `https://wa.me/${intlPhone(c.f.phone)}?text=${encodeURIComponent(waText(c))}`; a.target = '_blank'; a.rel = 'noopener'; a.click(); }
 function sendDialog(c, title = 'إرسال الإيصال') {
   let file = null, gen = 0;
@@ -721,7 +735,7 @@ function sendDialog(c, title = 'إرسال الإيصال') {
   ${nPh ? `<label class="tgl"><input type="checkbox" id="wph" ${withPhotos ? 'checked' : ''}><span>إضافة صفحة الصور (${nPh})</span></label>` : ''}
   <p class="muted" id="pst">جاري تجهيز الملف…</p>
   <div class="stack"><button class="btn pri gold" data-s="share" disabled>مشاركة PDF${hasPhone ? ' عبر واتساب' : ''}</button>
-  ${hasPhone ? `<p class="muted" style="margin:0">عند المشاركة يُنسخ رقم الزبون تلقائياً: في واتساب اضغط 🔍 والصقه.</p>
+  ${hasPhone ? `<p class="muted" style="margin:0">عند المشاركة يُنسخ رقم الزبون تلقائياً: في واتساب اضغط ${ic('search')} والصقه.</p>
   <button class="btn" data-s="wa">فتح محادثة الزبون في واتساب</button>` : '<p class="muted" style="margin:0">لا يوجد رقم هاتف: اختر المستلم يدوياً، أو احفظ الملف.</p>'}
   <button class="btn" data-s="dl" disabled>حفظ PDF في الهاتف</button>
   <button class="btn" data-s="x">لاحقاً</button></div>`, async (el, close) => {
@@ -792,7 +806,7 @@ async function handleCode(text) {
   let qr;
   try { qr = norm(await dec(m[1])); }
   catch (e) {
-    return info(e.message === 'kid' ? 'كلمة سر مختلفة' : '⚠ رمز مزوّر أو معدّل', e.message === 'kid' ? 'هذا الإيصال صدر بكلمة سر محل مختلفة عن كلمة سر هذا الهاتف. تأكد أن بصمة كلمة السر هي نفسها في الإعدادات على الهاتفين.' : '<b>لا تُكمل أي عملية.</b> هذا الرمز لم يصدر من تطبيق المحل أو تم تعديله.');
+    return info(e.message === 'kid' ? 'كلمة سر مختلفة' : 'رمز مزوّر أو معدّل', e.message === 'kid' ? 'هذا الإيصال صدر بكلمة سر محل مختلفة عن كلمة سر هذا الهاتف. تأكد أن بصمة كلمة السر هي نفسها في الإعدادات على الهاتفين.' : '<b>لا تُكمل أي عملية.</b> هذا الرمز لم يصدر من تطبيق المحل أو تم تعديله.');
   }
   if (S.role !== 'main' && navigator.onLine && canAuto()) { try { await sync(false); } catch { } }
   const lc = S.cs.get(qr.id); let state;
@@ -1075,7 +1089,7 @@ async function gasSecret() {
   }));
 }
 function renderSettings() {
-  const st = { ok: 'متصل ✓', busy: 'جاري المزامنة…', 'need-auth': 'يحتاج إعادة الاتصال', offline: 'بدون إنترنت', err: 'خطأ: ' + S.syncErr, off: 'غير مفعّل' }[S.syncState] || S.syncState;
+  const st = { ok: 'متصل', busy: 'جاري المزامنة…', 'need-auth': 'يحتاج إعادة الاتصال', offline: 'بدون إنترنت', err: 'خطأ: ' + S.syncErr, off: 'غير مفعّل' }[S.syncState] || S.syncState;
   const gasBlock = S.gas ? `<p style="margin:0 0 6px">متصل عبر <b>Apps Script</b> — بدون تسجيل دخول.</p>
     <div class="row"><button class="btn dark" id="syncNow">مزامنة الآن</button><button class="btn" id="pair">ربط هاتف آخر</button></div>
     <details style="margin-top:10px"><summary class="muted">تغيير الرابط أو إلغاء الربط</summary>
@@ -1098,13 +1112,13 @@ function renderSettings() {
     <p style="margin:0 0 4px">الحالة: <b>${esc(st)}</b></p>
     <p class="muted" style="margin:0 0 8px">آخر مزامنة: ${S.lastSync ? fdate(S.lastSync) + ' ' + ftime(S.lastSync) : '—'}</p>
     ${gasBlock}
-    ${S.photoErr ? `<div class="banner warn" style="margin-top:10px">${esc(S.photoErr)}<small>انسخ الكود من جديد والصقه مكان القديم في Apps Script، ثم: Déployer ← Gérer les déploiements ← ✏️ ← Version: Nouvelle version ← Déployer. الرابط لا يتغير.</small></div>` : ''}
+    ${S.photoErr ? `<div class="banner warn" style="margin-top:10px">${esc(S.photoErr)}<small>انسخ الكود من جديد والصقه مكان القديم في Apps Script، ثم: Déployer ← Gérer les déploiements ← ${ic('pencil')} ← Version: Nouvelle version ← Déployer. الرابط لا يتغير.</small></div>` : ''}
     ${S.gas ? '' : `<details style="margin-top:12px"><summary class="muted">الطريقة القديمة (Client ID — تحتاج تسجيل الدخول كل ساعة)</summary>
       <label for="cid">Client ID</label><input id="cid" dir="ltr" value="${esc(S.clientId)}" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off">
       <div class="row"><button class="btn" id="cidSave">حفظ والاتصال</button><button class="btn" id="syncNow">مزامنة الآن</button></div></details>`}
     <p class="muted">البيانات تُحفظ مشفّرة في مجلد «${FOLDER}» داخل Drive، مع نسخة يومية لآخر ${KEEP_BACKUPS} يوماً.</p>
   </div>
-  ${S.gas && !CFG.gasUrl ? `<h3>قفل التطبيق ⚠</h3><div class="card" style="border-color:var(--amber)"><p style="margin:0">التطبيق ما زال مفتوحاً: أي شخص يفتح الموقع يستطيع تفعيله. لقفله، افتح ملف <b dir="ltr">config.js</b> في GitHub ← ✏️ ← امسح ما فيه والصق هذا ← Commit changes:</p><textarea readonly rows="3" dir="ltr" style="font:12px ui-monospace,monospace;margin-top:8px">${esc(cfgText())}</textarea><div class="row"><button class="btn dark" id="copyCfg">نسخ</button></div></div>` : ''}
+  ${S.gas && !CFG.gasUrl ? `<h3>${ic('warn')} قفل التطبيق</h3><div class="card" style="border-color:var(--amber)"><p style="margin:0">التطبيق ما زال مفتوحاً: أي شخص يفتح الموقع يستطيع تفعيله. لقفله، افتح ملف <b dir="ltr">config.js</b> في GitHub ← ${ic('pencil')} ← امسح ما فيه والصق هذا ← Commit changes:</p><textarea readonly rows="3" dir="ltr" style="font:12px ui-monospace,monospace;margin-top:8px">${esc(cfgText())}</textarea><div class="row"><button class="btn dark" id="copyCfg">نسخ</button></div></div>` : ''}
   <h3>كلمة سر المحل</h3><div class="card"><p style="margin:0">بصمة كلمة السر: <span class="fp">${S.kidHex}</span></p><p class="muted">يجب أن تكون نفس البصمة على الهاتفين. إن اختلفت، فكلمة السر ليست نفسها.</p>
   <button class="btn wide" id="emKey">تحميل مفتاح الطوارئ</button><p class="muted">ملف يفتح كل البيانات بدون كلمة السر (مع برنامج decrypt.py). احفظه في الحاسوب أو USB فقط، ولا ترسله لأحد.</p></div>
   <h3>تذكير المتأخرين</h3><div class="card" id="notifCard"></div>
@@ -1118,7 +1132,7 @@ function renderSettings() {
     const late = [...S.cs.values()].filter(c => lateDays(c) > 0).length;
     card.innerHTML = `<p style="margin:0">الزبائن المتأخرون الآن: <b>${late}</b> — يظهر عددهم في القائمة وعلى أيقونة التطبيق.</p>
       ${!can ? '<p class="muted">هذا المتصفح لا يدعم الإشعارات.</p>' : on && perm === 'granted'
-        ? `<p class="muted">الإشعارات مفعّلة ✓ — إشعار مرة في اليوم عند فتح التطبيق، ومرة في اليوم في الخلفية إذا سمح الهاتف بذلك.</p><div class="row"><button class="btn" id="notifTest">تجربة</button><button class="btn red" id="notifOff">إيقاف</button></div>`
+        ? `<p class="muted">الإشعارات مفعّلة ${ic('check')} — إشعار مرة في اليوم عند فتح التطبيق، ومرة في اليوم في الخلفية إذا سمح الهاتف بذلك.</p><div class="row"><button class="btn" id="notifTest">تجربة</button><button class="btn red" id="notifOff">إيقاف</button></div>`
         : perm === 'denied' ? '<p class="muted">الإشعارات ممنوعة لهذا التطبيق. فعّلها من إعدادات الهاتف ← التطبيقات ← Chrome ← الإشعارات.</p>'
         : '<div class="row"><button class="btn dark" id="notifOn">تفعيل الإشعارات</button></div>'}`;
   })();
@@ -1126,11 +1140,11 @@ function renderSettings() {
     const card = $('#bioCard'); if (!card) return;
     const bio = await meta.get('bio'), ok = await Lock.supported();
     card.innerHTML = bio
-      ? `<p style="margin:0">مفعّل ✓ — يطلب التطبيق البصمة أو الوجه إذا بقي مغلقاً أكثر من 5 دقائق.</p><div class="row"><button class="btn red" id="bioOff">إلغاء القفل</button></div>`
+      ? `<p style="margin:0">مفعّل ${ic('check')} — يطلب التطبيق البصمة أو الوجه إذا بقي مغلقاً أكثر من 5 دقائق.</p><div class="row"><button class="btn red" id="bioOff">إلغاء القفل</button></div>`
       : ok ? `<p style="margin:0">اطلب البصمة أو الوجه عند فتح التطبيق بعد أكثر من 5 دقائق. خاص بهذا الهاتف فقط.</p><div class="row"><button class="btn dark" id="bioOn">تفعيل القفل بالبصمة</button></div>`
       : `<p class="muted" style="margin:0">هذا الهاتف أو المتصفح لا يدعم القفل بالبصمة.</p>`;
   })();
-  navigator.storage?.persisted?.().then(p => { const e = $('#persist'); if (e) e.textContent = p ? 'التخزين الدائم مفعّل ✓ (المتصفح لن يحذف البيانات تلقائياً)' : 'التخزين الدائم غير مفعّل — ثبّت التطبيق على الشاشة الرئيسية لتفعيله.'; });
+  navigator.storage?.persisted?.().then(p => { const e = $('#persist'); if (e) e.textContent = p ? 'التخزين الدائم مفعّل (المتصفح لن يحذف البيانات تلقائياً)' : 'التخزين الدائم غير مفعّل — ثبّت التطبيق على الشاشة الرئيسية لتفعيله.'; });
 }
 function emergencyKey() {
   sheet(`<h3>مفتاح الطوارئ</h3><p>هذا الملف يفتح <b>كل بيانات المحل</b> بدون كلمة السر. من يملكه يقرأ كل شيء.</p><p class="muted">احفظه في الحاسوب أو في USB بجانب decrypt.py، ولا ترسله في واتساب أو البريد.</p><label for="ekp">كلمة سر المحل</label><input id="ekp" type="password" autocomplete="current-password"><div class="row"><button class="btn dark" data-ok>تحميل</button><button class="btn" data-x>إلغاء</button></div>`, (el, close) => {
@@ -1236,7 +1250,7 @@ function renderSetup() {
     try { await navigator.storage?.persist?.(); } catch { }
     await boot();
     if (locked) toast('تم التفعيل ✓ جاري جلب البيانات…', 3500);
-    else info('تم الإعداد ✓', `بصمة كلمة السر: <span class="fp">${hex(kid)}</span><br><br>${role === 'main' ? 'اكتب كلمة السر وهذه البصمة في ورقة واحفظها في المحل.' : 'قارن هذه البصمة مع الهاتف الرئيسي (الإعدادات ← كلمة سر المحل).'}<br><br>للمزامنة مع Drive: الإعدادات ⚙ ← المزامنة مع Google Drive.`);
+    else info('تم الإعداد', `بصمة كلمة السر: <span class="fp">${hex(kid)}</span><br><br>${role === 'main' ? 'اكتب كلمة السر وهذه البصمة في ورقة واحفظها في المحل.' : 'قارن هذه البصمة مع الهاتف الرئيسي (الإعدادات ← كلمة سر المحل).'}<br><br>للمزامنة مع Drive: الإعدادات ${ic('gear')} ← المزامنة مع Google Drive.`);
   };
 }
 
