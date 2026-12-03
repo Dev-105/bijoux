@@ -1,4 +1,4 @@
-const V = 'bijouterie-v11';
+const V = 'bijouterie-v14';
 const SHELL = ['./', 'index.html', 'app.js', 'config.js', 'qr.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
@@ -16,13 +16,17 @@ self.addEventListener('fetch', e => {
 });
 
 // once a day in the background (when the phone allows it): notify about late customers
-const idb = () => new Promise((res, rej) => { const r = indexedDB.open('bijouterie'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const idb = () => new Promise((res, rej) => { const r = indexedDB.open('bijouterie'); r.onsuccess = () => { r.result.onversionchange = () => r.result.close(); res(r.result); }; r.onerror = () => rej(r.error); });
 const get = (d, st, k) => new Promise(res => { try { const q = d.transaction(st).objectStore(st)[k === undefined ? 'getAll' : 'get'](k); q.onsuccess = () => res(q.result); q.onerror = () => res(undefined); } catch { res(undefined); } });
 const put = (d, st, k, v) => new Promise(res => { try { const t = d.transaction(st, 'readwrite'); t.objectStore(st).put(v, k); t.oncomplete = res; t.onerror = res; } catch { res(); } });
 const day0 = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
 const ymd = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 async function lateCheck() {
-  const d = await idb(); if (!await get(d, 'meta', 'notif') || await get(d, 'meta', 'notifDay') === ymd()) return;
+  const d = await idb();
+  try { await lateRun(d); } finally { d.close(); }
+}
+async function lateRun(d) {
+  if (!await get(d, 'meta', 'notif') || await get(d, 'meta', 'notifDay') === ymd()) return;
   const late = (await get(d, 'customers') || []).filter(c => {
     if (c.del || (c.s || 'open') !== 'open' || !c.nd) return false;
     const total = +(c.f && c.f.total) || 0;
