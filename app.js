@@ -54,7 +54,9 @@ let dbp;
 const db = () => dbp ??= new Promise((res, rej) => {
   const r = indexedDB.open('bijouterie', 2);
   r.onupgradeneeded = () => { const d = r.result; for (const [n, o] of [['customers', { keyPath: 'id' }], ['meta'], ['photos', { keyPath: 'id' }]]) if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, o); };
-  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  r.onsuccess = () => { const d = r.result; d.onversionchange = () => { d.close(); location.reload(); }; res(d); };
+  r.onerror = () => rej(r.error);
+  r.onblocked = () => { const m = document.createElement('div'); m.className = 'blocked'; m.innerHTML = '<b>التطبيق مفتوح في نافذة أخرى بنسخة قديمة</b><br>أغلق كل النوافذ والتبويبات الأخرى للتطبيق (والتطبيق المثبّت إن كان مفتوحاً)، وسيكمل هنا تلقائياً.'; document.body.appendChild(m); r.addEventListener('success', () => m.remove()); };
 });
 const tx = async (name, mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(name, mode), s = t.objectStore(name); let out; const r = fn(s); if (r && 'onsuccess' in r) r.onsuccess = () => out = r.result; t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); }); };
 const meta = { get: k => tx('meta', 'readonly', s => s.get(k)), set: (k, v) => tx('meta', 'readwrite', s => s.put(v, k)), del: k => tx('meta', 'readwrite', s => s.delete(k)) };
@@ -1162,7 +1164,9 @@ async function gas(body, cfg = S.gas) {
   if (!j.ok) throw new Error(j.error || 'gas');
   return j;
 }
-async function decodeRemote(text) { if (!text) return []; const j = JSON.parse(text); if (j.kid !== S.kidHex) throw new Error('kid'); return (await dec(j.data)).map(norm); }
+// reads both formats: the old list, and the newer {cs, shop} object
+const unpackData = d => (Array.isArray(d) ? d : (d && d.cs) || []).map(norm);
+async function decodeRemote(text) { if (!text) return []; const j = JSON.parse(text); if (j.kid !== S.kidHex) throw new Error('kid'); return unpackData(await dec(j.data)); }
 async function mergeIn(remote, missing) {
   const rmap = new Map(remote.map(c => [c.id, c])), ids = new Set([...rmap.keys(), ...S.cs.keys()]);
   const localChanged = [], merged = []; let needUpload = missing;
@@ -1431,7 +1435,7 @@ $('#v-set').addEventListener('change', async e => {
   if (e.target.id === 'dev') { S.device = e.target.value.trim(); await meta.set('device', S.device); }
   if (e.target.id === 'impF') {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-    try { const j = JSON.parse(await f.text()); if (j.kid !== S.kidHex) throw new Error('kid'); const list = (await dec(j.data)).map(norm); const ch = []; for (const r of list) { const m = merge(S.cs.get(r.id), r); ch.push(m); S.cs.set(m.id, m); } await store.putMany(ch); await meta.set('dirty', true); scheduleSync(); toast(`تم استيراد ${list.length} ملف`); }
+    try { const j = JSON.parse(await f.text()); if (j.kid !== S.kidHex) throw new Error('kid'); const list = unpackData(await dec(j.data)); const ch = []; for (const r of list) { const m = merge(S.cs.get(r.id), r); ch.push(m); S.cs.set(m.id, m); } await store.putMany(ch); await meta.set('dirty', true); scheduleSync(); toast(`تم استيراد ${list.length} ملف`); }
     catch (err) { info('تعذر الاستيراد', err.message === 'kid' ? 'هذا الملف مشفّر بكلمة سر مختلفة.' : 'الملف غير صالح.'); }
   }
 });
