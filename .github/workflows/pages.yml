@@ -1,0 +1,45 @@
+name: Deploy main and tool branches to GitHub Pages
+
+on:
+  push:
+    branches: [main, tool]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: site
+
+      - name: Checkout tool into /tool
+        uses: actions/checkout@v4
+        with:
+          ref: tool
+          path: site/tool
+
+      - name: Remove .git folders from artifact
+        run: rm -rf site/.git site/tool/.git
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
